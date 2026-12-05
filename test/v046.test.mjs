@@ -26,7 +26,7 @@ const content = await import("../packages/core/src/content.mjs");
 const objective = await import("../packages/core/src/objective.mjs");
 const stateFile = await import("../packages/core/src/state-file.mjs");
 const agentTools = await import("../packages/core/src/agent-tools.mjs");
-const { extractGithubRepoScope } = await import("../packages/core/src/providers/github.mjs");
+const { extractGithubScope } = await import("../packages/core/src/providers/github.mjs");
 const { fetchGithub } = await import("../packages/core/src/providers/github-fetch.mjs");
 const { parseJinaReaderBody } = await import("../packages/core/src/providers/jina.mjs");
 const { detectWikiLang, parseWikipediaResponse } = await import("../packages/core/src/providers/wikipedia.mjs");
@@ -189,8 +189,8 @@ test("P1-9 positive site:/--domain targets are enforced locally (X mirrors and m
 });
 
 test("P1-10 -site:github.com/owner/repo is an exclusion, not a repo scope; an all-excluded vertical falls back", async () => {
-	assert.equal(extractGithubRepoScope("memory leak -site:github.com/nodejs/node"), null);
-	assert.equal(extractGithubRepoScope("memory leak site:github.com/nodejs/node"), "nodejs/node");
+	assert.equal(extractGithubScope("memory leak -site:github.com/nodejs/node"), null);
+	assert.equal(extractGithubScope("memory leak site:github.com/nodejs/node"), "repo:nodejs/node");
 });
 
 test("P1-11 docs.github.com / gist.github.com are not routed to the GitHub search vertical; wikipedia subdomains are", () => {

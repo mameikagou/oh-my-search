@@ -1,14 +1,27 @@
 import {
+	ALL_PROVIDER_IDS,
 	getDefaultSearchProviders,
-	getProviderStatuses,
+	getProviderStatuses as configGetProviderStatuses,
+	isProviderDisabled,
 	loadConfig,
 	PROVIDER_CATALOG,
+	resolveCanonicalProviderId,
+	updateDisabledProviders as configUpdateDisabledProviders,
 } from "./config.mjs";
 import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
 import { assertHttpUrl, assertPublicUrl, fetchText, isHttpUrl, normalizeRecency, redactUrlCredentials, USER_AGENT } from "./http.mjs";
-import { describeCooldown, providerCooldown, recordProviderCut, recordProviderFailure, recordProviderSuccess } from "./health.mjs";
+import {
+	classifyProviderFailureDetail,
+	describeCooldown,
+	formatQuotaDisableHint,
+	providerCooldown,
+	providerKeyId,
+	recordProviderCut,
+	recordProviderFailure,
+	recordProviderSuccess,
+} from "./health.mjs";
 import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
@@ -26,7 +39,7 @@ import {
 	parseXStatusUrl,
 	xStatusDateFromUrl,
 } from "./providers/fxtwitter.mjs";
-import { searchGithub } from "./providers/github.mjs";
+import { extractGithubScope, searchGithub } from "./providers/github.mjs";
 import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
@@ -42,6 +55,7 @@ import {
 	resolveVerticalRoute,
 	urlMatchesAnyDomain,
 	urlMatchesPathFilter,
+	urlMatchesSitePathFilters,
 	urlMatchesTargetDomains,
 } from "./query.mjs";
 
@@ -100,7 +114,7 @@ export function resolveProviderList(rawProvider, config = loadConfig()) {
  * exclusion hard-filter (hosts and `-site:host/path` sections), snippet/title sanitizing,
  * X/Twitter URL canonicalization, and exact X post dates decoded from the status ID.
  */
-export function postprocessHits(hits, { domains, excludeDomains, excludePathFilters } = {}) {
+export function postprocessHits(hits, { domains, excludeDomains, excludePathFilters, siteTargets } = {}) {
 	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
 	const out = [];
 	for (const h of hits || []) {
@@ -113,6 +127,7 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 		if (targetsX) url = canonicalizeXStatusUrl(url);
 		// Positive site:/--domain targets are hints upstream; enforce them here (X mirrors and m.wikipedia allowed).
 		if (domains?.length && !urlMatchesTargetDomains(url, domains)) continue;
+		if (siteTargets?.length && !urlMatchesSitePathFilters(url, siteTargets)) continue;
 		const next = {
 			...h,
 			url,
@@ -149,6 +164,7 @@ export async function search(query, options = {}) {
 	const excludeDomains = parsedQuery.excludeDomains;
 	const isDefaultMode =
 		rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
+	const isPresetMode = isDefaultMode || rawProvider === "fast" || rawProvider === "dual";
 
 	const defaultNum = providerList.length >= 3 ? 10 : providerList.length === 2 ? 8 : 5;
 	const num = Math.max(1, Math.min(20, Number(options.num) || defaultNum));
@@ -162,7 +178,21 @@ export async function search(query, options = {}) {
 		throw err;
 	}
 
+	const skipped = [];
+	const notes = [];
 	let activeProviders = [...providerList];
+	if (isPresetMode) {
+		activeProviders = activeProviders.filter((p) => !isProviderDisabled(p, config));
+		if (!activeProviders.length) {
+			throw new Error("All default search providers are disabled in config; re-enable one with: oms providers enable <provider>");
+		}
+	} else {
+		for (const p of activeProviders) {
+			if (isProviderDisabled(p, config)) {
+				notes.push(`${p} is disabled in config; trying anyway because it was requested explicitly`);
+			}
+		}
+	}
 	if (activeProviders.length > 1 && activeProviders.includes("parallel") && isParallelCoolingDown(config)) {
 		activeProviders = activeProviders.filter((p) => p !== "parallel");
 	}
@@ -173,34 +203,47 @@ export async function search(query, options = {}) {
 		activeProviders = activeProviders.filter((p) => p !== "anysearch");
 	}
 
-	// Short circuit breaker for providers that keep failing server-side (5xx / network).
-	const skipped = [];
-	const notes = [];
+	// Circuit breaker for providers that are out of credits (402/401) or keep failing server-side (5xx / network).
 	const nowMs = Date.now();
+	const cooldownFor = (p) => providerCooldown(p, nowMs, providerKeyId(p, config));
 	if (activeProviders.length > 1) {
 		const healthy = activeProviders.filter((p) => {
-			const cd = providerCooldown(p, nowMs);
+			const cd = cooldownFor(p);
 			if (cd) skipped.push(describeCooldown(p, cd, nowMs));
 			return !cd;
 		});
 		if (healthy.length) activeProviders = healthy;
 		else skipped.length = 0; // everyone is cooling down: try them all rather than return nothing
 	} else if (activeProviders.length === 1) {
-		const cd = providerCooldown(activeProviders[0], nowMs);
+		const cd = cooldownFor(activeProviders[0]);
 		if (cd) notes.push(`${describeCooldown(activeProviders[0], cd, nowMs)}; trying anyway because it was requested explicitly`);
 	}
 
 	let verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
 	if (verticalRoute.exclusive) {
-		const cd = providerCooldown(verticalRoute.exclusive, nowMs);
-		if (cd) {
-			skipped.push(describeCooldown(verticalRoute.exclusive, cd, nowMs));
+		const vName = verticalRoute.exclusive;
+		if (isProviderDisabled(vName, config)) {
 			verticalRoute = { ...verticalRoute, exclusive: null };
+		} else if (
+			vName === "github" &&
+			!buildKeywordQuery(parsedQuery, { skipHosts: ["github.com"], hostFallback: false }) &&
+			!extractGithubScope(parsedQuery.rawQuery)
+		) {
+			// Bare `site:github.com` has neither keywords nor owner/repo scope: skip GitHub API (would 422) and use general pool.
+			verticalRoute = { ...verticalRoute, exclusive: null };
+		} else {
+			const cd = cooldownFor(vName);
+			if (cd) {
+				skipped.push(describeCooldown(vName, cd, nowMs));
+				verticalRoute = { ...verticalRoute, exclusive: null };
+			}
 		}
 	}
 	if (verticalRoute.extra.length) {
 		for (const vp of [...verticalRoute.extra].reverse()) {
-			if (!activeProviders.includes(vp) && !providerCooldown(vp, nowMs)) activeProviders.unshift(vp);
+			if (!activeProviders.includes(vp) && !isProviderDisabled(vp, config) && !cooldownFor(vp)) {
+				activeProviders.unshift(vp);
+			}
 		}
 	}
 
@@ -245,16 +288,21 @@ export async function search(query, options = {}) {
 				if (options.signal?.aborted) {
 					// Caller cancelled the whole search: never penalize providers.
 				} else if (!signal.aborted && !extraSignal?.aborted) {
-					recordProviderFailure(name, err);
+					const tripped = recordProviderFailure(name, err, Date.now(), providerKeyId(name, config));
+					if (tripped) {
+						const detail = classifyProviderFailureDetail(err);
+						if (detail?.kind === "quota") notes.push(formatQuotaDisableHint(name, detail));
+					}
 				} else {
 					const localKind = signal.aborted ? signal.reason?.abortKind : null;
 					const extraKind = extraSignal?.aborted ? extraSignal.reason?.abortKind : null;
+					const keyId = providerKeyId(name, config);
 					if (localKind === "hard-timeout" || localKind === "timeout") {
-						recordProviderFailure(name, new Error(localKind));
+						recordProviderFailure(name, new Error(localKind), Date.now(), keyId);
 					} else if (localKind === "soft-timeout") {
-						recordProviderCut(name);
+						recordProviderCut(name, Date.now(), keyId);
 					} else if (extraKind === "hedge-cut" && Date.now() - startedAt >= budget.softTotalMs) {
-						recordProviderCut(name);
+						recordProviderCut(name, Date.now(), keyId);
 					}
 				}
 				throw err;
@@ -285,11 +333,16 @@ export async function search(query, options = {}) {
 		});
 	// Count hits as they will look after local cleanup: a vertical whose hits are all excluded/off-site
 	// (e.g. `-site:github.com/o/r` against the github vertical) must still fall back to the general pool.
+	const postprocessOpts = {
+		domains,
+		excludeDomains,
+		excludePathFilters: parsedQuery.excludePathFilters,
+		// Keep GitHub owner/repo path scopes hard-enforced even on general-pool fallback, while preserving
+		// v0.4.2's soft tier-1 path boost for X/docs (e.g. replies mentioning a handle on x.com).
+		siteTargets: parsedQuery.siteTargets?.filter((t) => t.host === "github.com"),
+	};
 	const hasHits = (res) =>
-		res.fulfilled.some(
-			(r) =>
-				postprocessHits(r?.hits, { domains, excludeDomains, excludePathFilters: parsedQuery.excludePathFilters }).length > 0,
-		);
+		res.fulfilled.some((r) => postprocessHits(r?.hits, postprocessOpts).length > 0);
 
 	let fulfilled = [];
 	let errors = [];
@@ -359,7 +412,7 @@ export async function search(query, options = {}) {
 	}
 
 	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
-	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg")) {
+	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg") && !isProviderDisabled("ddg", config)) {
 		const fallback = await runForPool(["ddg"]);
 		fulfilled = fallback.fulfilled;
 		errors = [...errors, ...fallback.errors];
@@ -373,7 +426,7 @@ export async function search(query, options = {}) {
 	// Every exit path (single-source fast path included) goes through the same cleanup.
 	const cleanedFulfilled = fulfilled.map((sr) => ({
 		...sr,
-		hits: postprocessHits(sr.hits, { domains, excludeDomains, excludePathFilters: parsedQuery.excludePathFilters }),
+		hits: postprocessHits(sr.hits, postprocessOpts),
 	}));
 
 	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
@@ -527,7 +580,7 @@ function honorsNoCache(source, config) {
 	return ["local", "jina", "fxtwitter", "github"].includes(source);
 }
 
-function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache }) {
+function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache, nowMs = Date.now() }) {
 	if (mode !== "auto") return [mode];
 	const isXStatus = Boolean(parseXStatusUrl(href));
 	const isXDomain = isXDomainUrl(href);
@@ -556,6 +609,12 @@ function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache
 	if (config.keys?.tavily) chain.push("tavily");
 	// Paid: last resort, and only when the user gave oh-my-search its own DeepSeek key.
 	if (config.deepseek?.keySource === "explicit") chain.push("deepseek");
+	chain = chain.filter((step) => {
+		if (step === "local") return true;
+		if (isProviderDisabled(step, config)) return false;
+		if (providerCooldown(step, nowMs, providerKeyId(step, config))) return false;
+		return true;
+	});
 	if (isParallelCoolingDown(config)) {
 		chain = chain.filter((step) => step !== "parallel");
 	}
@@ -726,13 +785,27 @@ export async function fetchPage(url, options = {}) {
 	// because the on-disk cache is shared with the CLI, which may legitimately read intranet pages.
 	const allowPrivateNetwork = options.allowPrivateNetwork !== false;
 	if (!allowPrivateNetwork) await assertPublicUrl(href);
+	const nowMs = Date.now();
 	const githubRoute = parseGithubUrl(href);
 	const chain = resolveFetchChain(mode, href, {
 		objective: offset === 0 ? objective : undefined,
 		config,
 		githubRoute,
 		noCache: upstreamNoCache,
+		nowMs,
 	});
+	if (!chain.length) {
+		throw new Error("All fetch providers are disabled or cooling down; run `oms providers` to inspect or `oms providers enable <provider>` to re-enable");
+	}
+	const explicitWarnings = [];
+	if (mode !== "auto" && mode !== "local") {
+		if (isProviderDisabled(mode, config)) {
+			explicitWarnings.push(`${mode} is disabled in config; trying anyway because it was requested explicitly`);
+		} else {
+			const cd = providerCooldown(mode, nowMs, providerKeyId(mode, config));
+			if (cd) explicitWarnings.push(`${describeCooldown(mode, cd, nowMs)}; trying anyway because it was requested explicitly`);
+		}
+	}
 	const store = options.store || getPageStore();
 	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
 
@@ -759,6 +832,8 @@ export async function fetchPage(url, options = {}) {
 	if (
 		cachedEntry &&
 		cachedEntry.value.source === "keenable" &&
+		!isProviderDisabled("keenable", config) &&
+		!providerCooldown("keenable", nowMs, providerKeyId("keenable", config)) &&
 		cachedEntry.value.upstreamTruncated &&
 		!cachedEntry.value.expansionExhausted &&
 		// paging past what we hold, or extracting an objective (which should see the whole document)
@@ -804,6 +879,16 @@ export async function fetchPage(url, options = {}) {
 	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}|cap:${flightCap}`;
 	const run = async () => {
 		const errors = [];
+		const stepWarnings = [];
+		const noteStepFailure = (step, err) => {
+			if (step === "local") return;
+			const detail = classifyProviderFailureDetail(err);
+			if (detail?.kind !== "quota") return;
+			const keyId = providerKeyId(step, config);
+			if (recordProviderFailure(step, err, Date.now(), keyId)) {
+				stepWarnings.push(formatQuotaDisableHint(step, detail));
+			}
+		};
 		const stepArgs = (step, stepSignal) => ({
 			config,
 			raw,
@@ -826,14 +911,19 @@ export async function fetchPage(url, options = {}) {
 					hedgeDelayMs,
 					signal,
 				);
+				if (chain[index] !== "local") recordProviderSuccess(chain[index]);
 				const doc = toDocument(value);
 				remember(doc);
 				if (index === 1) errors.push(`${chain[0]}: no answer within ${hedgeDelayMs}ms, ${chain[1]} answered first`);
-				return { doc, cached: false, errors };
+				return { doc, cached: false, errors, stepWarnings };
 			} catch (err) {
 				if (signal?.aborted) throw signal.reason ?? err;
 				const failures = err?.hedgeErrors || [err];
-				failures.forEach((e, i) => e && errors.push(`${chain[i]}: ${e?.message || e}`));
+				failures.forEach((e, i) => {
+					if (!e) return;
+					noteStepFailure(chain[i], e);
+					errors.push(`${chain[i]}: ${e?.message || e}`);
+				});
 				start = failures.length; // 1: fxtwitter failed fast → continue with chain[1]; 2: both failed
 			}
 		}
@@ -841,20 +931,22 @@ export async function fetchPage(url, options = {}) {
 			signal?.throwIfAborted();
 			try {
 				const res = await runFetchStep(step, href, stepArgs(step, signal));
+				if (step !== "local") recordProviderSuccess(step);
 				const doc = toDocument(res);
 				remember(doc);
-				return { doc, cached: false, errors };
+				return { doc, cached: false, errors, stepWarnings };
 			} catch (err) {
 				if (signal?.aborted) throw signal.reason ?? err;
 				if (err?.code === "OMS_PRIVATE_NETWORK") throw err;
+				noteStepFailure(step, err);
 				errors.push(`${step}: ${err?.message || err}`);
 			}
 		}
 		throw new Error(redactUrlCredentials(`All fetch providers failed: ${errors.join(" | ")}`));
 	};
 	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
-	const { doc, cached, cacheAgeMs, errors } = signal ? await run() : await store.coalesce(flightKey, run);
-	const warnings = [];
+	const { doc, cached, cacheAgeMs, errors, stepWarnings } = signal ? await run() : await store.coalesce(flightKey, run);
+	const warnings = [...explicitWarnings, ...(stepWarnings || [])];
 	if (upstreamNoCache && !cached && !honorsNoCache(doc.source, config)) {
 		warnings.push(
 			`no-cache could not be forwarded to ${doc.source}; it may have served its own cached snapshot (re-check time-critical values such as prices or stock)`,
@@ -946,8 +1038,23 @@ function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href,
 	return out;
 }
 
+export function getProviderStatuses(config = loadConfig(), opts = {}) {
+	return configGetProviderStatuses(config, {
+		now: opts.now,
+		getCooldown: (id, cfg, now) => providerCooldown(id, now, providerKeyId(id, cfg)),
+	});
+}
+
+export function updateDisabledProviders(action, rawIds, opts = {}) {
+	const res = configUpdateDisabledProviders(action, rawIds, opts);
+	if (action === "enable") {
+		for (const id of res.ids) recordProviderSuccess(id);
+	}
+	return res;
+}
+
 // Public API surface used by the frontends (CLI, MCP server, Pi extension). Keep it the only entry they need.
-export { getProviderStatuses, loadConfig };
+export { ALL_PROVIDER_IDS, isProviderDisabled, loadConfig, resolveCanonicalProviderId };
 export {
 	APP_NAME,
 	getCacheDir,

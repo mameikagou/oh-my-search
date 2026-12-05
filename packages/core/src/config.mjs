@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { updateJsonFile } from "./state-file.mjs";
+
 export const APP_NAME = "oh-my-search";
 const LEGACY_APP_NAME = "free-web";
 
@@ -134,6 +136,20 @@ export function loadConfig() {
 	if (rank.preferHosts !== undefined && !Array.isArray(rank.preferHosts)) {
 		warnConfigOnce(`ignoring rank.preferHosts in ${configPath}: expected an array`);
 	}
+	if (fileCfg.disabledProviders !== undefined && !Array.isArray(fileCfg.disabledProviders)) {
+		warnConfigOnce(`ignoring disabledProviders in ${configPath}: expected an array`);
+	}
+	const disabledProviders = [];
+	if (Array.isArray(fileCfg.disabledProviders)) {
+		for (const item of fileCfg.disabledProviders) {
+			const id = resolveCanonicalProviderId(item);
+			if (!id) {
+				warnConfigOnce(`ignoring unknown provider "${item}" in disabledProviders (${configPath})`);
+				continue;
+			}
+			if (!disabledProviders.includes(id)) disabledProviders.push(id);
+		}
+	}
 
 	return {
 		keys: {
@@ -167,6 +183,7 @@ export function loadConfig() {
 			demoteHosts: normalizeHostList(rank.demoteHosts),
 			preferHosts: normalizeHostList(rank.preferHosts),
 		},
+		disabledProviders,
 	};
 }
 
@@ -382,13 +399,115 @@ export const PROVIDER_CATALOG = [
 	},
 ];
 
-export function getProviderStatuses(config = loadConfig()) {
+export const ALL_PROVIDER_IDS = PROVIDER_CATALOG.map((p) => p.id);
+
+const PROVIDER_ALIAS_MAP = new Map();
+for (const p of PROVIDER_CATALOG) {
+	PROVIDER_ALIAS_MAP.set(p.id, p.id);
+	for (const alias of p.aliases || []) PROVIDER_ALIAS_MAP.set(alias, p.id);
+}
+
+export function resolveCanonicalProviderId(raw) {
+	const key = String(raw || "").trim().toLowerCase();
+	return key ? PROVIDER_ALIAS_MAP.get(key) || null : null;
+}
+
+export function isProviderDisabled(id, config) {
+	return Boolean(config?.disabledProviders?.includes(id));
+}
+
+/**
+ * Add or remove canonical provider IDs in `config.json`'s `disabledProviders` list.
+ * Uses a strict cross-process locked read-modify-write so existing API keys are preserved and
+ * corrupt config files are never overwritten.
+ */
+export function updateDisabledProviders(action, rawIds, { configPath = getConfigPath() } = {}) {
+	if (action !== "disable" && action !== "enable") {
+		throw new Error(`Invalid action "${action}" (expected "disable" or "enable")`);
+	}
+	const ids = [];
+	const unknown = [];
+	for (const raw of rawIds || []) {
+		const id = resolveCanonicalProviderId(raw);
+		if (!id) unknown.push(String(raw));
+		else if (!ids.includes(id)) ids.push(id);
+	}
+	if (unknown.length) {
+		const err = new Error(
+			`Unknown provider${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}. Valid providers: ${ALL_PROVIDER_IDS.join(", ")}`,
+		);
+		err.code = "OMS_INVALID_PROVIDER";
+		throw err;
+	}
+	if (!ids.length) {
+		const err = new Error(`Specify at least one provider (${ALL_PROVIDER_IDS.join(", ")})`);
+		err.code = "OMS_INVALID_PROVIDER";
+		throw err;
+	}
+
+	let changed = [];
+	let finalList = [];
+	updateJsonFile(
+		configPath,
+		(current) => {
+			const existing = [];
+			if (Array.isArray(current.disabledProviders)) {
+				for (const item of current.disabledProviders) {
+					const canonical = resolveCanonicalProviderId(item);
+					if (canonical && !existing.includes(canonical)) existing.push(canonical);
+				}
+			}
+			const next = [...existing];
+			if (action === "disable") {
+				for (const id of ids) {
+					if (!next.includes(id)) {
+						next.push(id);
+						changed.push(id);
+					}
+				}
+			} else {
+				for (const id of ids) {
+					const idx = next.indexOf(id);
+					if (idx !== -1) {
+						next.splice(idx, 1);
+						changed.push(id);
+					}
+				}
+			}
+			finalList = next;
+			const updated = { ...current };
+			if (next.length) updated.disabledProviders = next;
+			else delete updated.disabledProviders;
+			return updated;
+		},
+		{ strict: true, pretty: true },
+	);
+	return { configPath, ids, changed, disabledProviders: finalList };
+}
+
+export function formatCooldownLeft(until, now = Date.now()) {
+	const mins = Math.max(1, Math.ceil((until - now) / 60_000));
+	return mins >= 60 ? `${Math.ceil(mins / 60)}h` : `${mins}m`;
+}
+
+function formatShortCooldownStatus(cd, now) {
+	const left = formatCooldownLeft(cd.until, now);
+	const httpMatch = String(cd.reason || "").match(/\bHTTP \d{3}\b/);
+	const reason = httpMatch ? httpMatch[0] : String(cd.reason || "errors");
+	return `cooldown ${left}: ${reason}`;
+}
+
+export function getProviderStatuses(config = loadConfig(), { getCooldown, now = Date.now() } = {}) {
 	return PROVIDER_CATALOG.map((p) => {
 		const hasKey = Boolean(config.keys?.[p.id]);
+		const disabled = isProviderDisabled(p.id, config);
+		const cd = !disabled && getCooldown ? getCooldown(p.id, config, now) : null;
 		let status;
 		let inDefaultPool = false;
 
-		if (p.defaultGroup === "general") {
+		if (disabled) {
+			status = "disabled";
+		} else if (p.defaultGroup === "general") {
 			status = hasKey ? "on (keyed)" : "on (keyless)";
 			inDefaultPool = true;
 		} else if (p.defaultGroup === "fallback") {
@@ -412,9 +531,15 @@ export function getProviderStatuses(config = loadConfig()) {
 			status = "off (no token)";
 		}
 
+		if (cd) {
+			status = formatShortCooldownStatus(cd, now);
+		}
+
 		return {
 			id: p.id,
 			status,
+			disabled,
+			...(cd ? { cooldown: { until: cd.until, reason: cd.reason, kind: cd.kind || "transient" } } : {}),
 			inDefaultPool,
 			supportsSearch: p.supportsSearch,
 			supportsFetch: p.supportsFetch,
@@ -434,5 +559,5 @@ export function getDefaultSearchProviders(config = loadConfig()) {
 	if (config.keys?.baidu) list.push("baidu");
 	if (config.searxng?.endpoint) list.push("searxng");
 	if (config.deepseek?.keySource === "explicit") list.push("deepseek");
-	return list;
+	return list.filter((id) => !isProviderDisabled(id, config));
 }

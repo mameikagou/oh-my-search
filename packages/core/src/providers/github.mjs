@@ -1,18 +1,25 @@
 import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
-import { resolveGithubToken } from "./github-fetch.mjs";
+import { RESERVED_OWNERS, resolveGithubToken } from "./github-fetch.mjs";
 
 const GH_REPOS_URL = "https://api.github.com/search/repositories";
 const GH_ISSUES_URL = "https://api.github.com/search/issues";
 
-export function extractGithubRepoScope(rawQuery) {
-	// Only a positive `site:` scopes the search; `-site:github.com/o/r` is an exclusion and must not become `repo:o/r`.
-	const m = String(rawQuery || "").match(/(?:^|[\s(（])site:(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+/**
+ * Extract a positive `site:github.com/<owner>` or `site:github.com/<owner>/<repo>` qualifier.
+ * Returns `"repo:owner/repo"`, `"user:owner"`, or `null`. Exclusions (`-site:...`) are ignored.
+ */
+export function extractGithubScope(rawQuery) {
+	const m = String(rawQuery || "").match(
+		/(?:^|[\s(（，,;；、。！？])site:(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)(?:\/([A-Za-z0-9_.-]+))?(?:[/?#\s)）"'，,;；、。！？]|$)/i,
+	);
 	if (!m) return null;
-	const candidate = m[1].replace(/\/+$/, "");
-	const [owner, repo] = candidate.split("/");
-	const reserved = new Set(["topics", "search", "explore", "issues", "pulls", "marketplace", "orgs", "users"]);
-	if (!owner || !repo || reserved.has(owner.toLowerCase())) return null;
-	return `${owner}/${repo}`;
+	const owner = m[1];
+	if (!owner || owner === "." || owner === ".." || RESERVED_OWNERS.has(owner.toLowerCase())) return null;
+	if (m[2]) {
+		const repo = m[2].replace(/\.git$/i, "");
+		if (repo && repo !== "." && repo !== "..") return `repo:${owner}/${repo}`;
+	}
+	return `user:${owner}`;
 }
 
 function cleanSnippet(text, maxLen = 500) {
@@ -66,10 +73,11 @@ export function parseGithubIssuesResponse(parsed) {
 		.filter(Boolean);
 }
 
-async function fetchGithubSearch(endpoint, q, perPage, config, signal, token) {
+async function fetchGithubSearch(endpoint, q, perPage, config, signal, token, sort) {
 	const url = new URL(endpoint);
 	url.searchParams.set("q", q);
 	url.searchParams.set("per_page", String(Math.max(1, Math.min(20, perPage))));
+	if (sort) url.searchParams.set("sort", sort);
 
 	const headers = {
 		accept: "application/vnd.github+json",
@@ -101,20 +109,32 @@ async function fetchGithubSearch(endpoint, q, perPage, config, signal, token) {
 
 export async function searchGithub(query, opts) {
 	const { config, num = 8, recency, rawQuery, signal } = opts;
-	const repoScope = extractGithubRepoScope(rawQuery);
+	const scope = extractGithubScope(rawQuery);
+	const trimmedQuery = String(query || "").trim();
+	if (!trimmedQuery && !scope) {
+		return { provider: "github", hits: [] };
+	}
+
 	const afterDate = recencyToIsoDate(recency);
 	const { token } = await resolveGithubToken(config);
 
-	// When scoped to a specific repo (e.g. site:github.com/owner/repo), search issues/PRs directly.
-	if (repoScope) {
-		const parts = [query, `repo:${repoScope}`];
+	// Scoped to a specific repo (site:github.com/owner/repo): search issues/PRs directly.
+	if (scope?.startsWith("repo:")) {
+		const parts = [trimmedQuery, scope];
 		if (afterDate) parts.push(`updated:>=${afterDate}`);
 		const issueData = await fetchGithubSearch(GH_ISSUES_URL, parts.filter(Boolean).join(" "), num, config, signal, token);
 		return { provider: "github", hits: parseGithubIssuesResponse(issueData).slice(0, num) };
 	}
 
-	const repoQ = [query, afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
-	const issueQ = [query, afterDate ? `updated:>=${afterDate}` : ""].filter(Boolean).join(" ");
+	// Scoped to a user/org with no extra keywords (site:github.com/owner): list recently updated repos only.
+	if (scope?.startsWith("user:") && !trimmedQuery) {
+		const repoQ = [scope, afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
+		const repoData = await fetchGithubSearch(GH_REPOS_URL, repoQ, num, config, signal, token, "updated");
+		return { provider: "github", hits: parseGithubReposResponse(repoData).slice(0, num) };
+	}
+
+	const repoQ = [trimmedQuery, scope || "", afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
+	const issueQ = [trimmedQuery, scope || "", afterDate ? `updated:>=${afterDate}` : ""].filter(Boolean).join(" ");
 	const half = Math.max(3, Math.ceil(num * 0.6));
 
 	const [reposRes, issuesRes] = await Promise.allSettled([

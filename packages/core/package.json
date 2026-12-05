@@ -1,6 +1,6 @@
 {
   "name": "@oh-my-search/core",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "oh-my-search core: zero-dependency multi-source web search and clean page fetch as a plain ESM API (no CLI, no MCP).",
   "type": "module",
   "license": "MIT",

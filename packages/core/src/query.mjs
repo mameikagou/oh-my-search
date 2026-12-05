@@ -251,6 +251,23 @@ function canonicalSiteHost(host) {
 const X_MIRROR_HOST_RE = /^(?:x\.latent\.space|xcancel\.com|fixupx\.com|fixvx\.com|fxtwitter\.com|vxtwitter\.com|nitter\.[a-z0-9.-]+)$/i;
 const X_CANONICAL_HOST_RE = /^(?:(?:m|mobile)\.)?(?:x|twitter)\.com$/i;
 
+function hostMatchesTargetSite(urlHost, targetHost) {
+	const h = canonicalSiteHost(urlHost);
+	const t = canonicalSiteHost(targetHost);
+	if (matchesDomain(h, t)) return true;
+	return X_CANONICAL_HOST_RE.test(normalizeHost(targetHost)) && (X_CANONICAL_HOST_RE.test(h) || X_MIRROR_HOST_RE.test(h));
+}
+
+function pathMatchesPrefix(pathname, pathPrefix) {
+	const prefix = String(pathPrefix || "").replace(/\/+$/, "").toLowerCase();
+	if (!prefix) return true;
+	let decoded = String(pathname || "").toLowerCase();
+	try {
+		decoded = decodeURIComponent(decoded);
+	} catch {}
+	return decoded === prefix || decoded.startsWith(`${prefix}/`);
+}
+
 /**
  * Local enforcement of positive `site:` / `--domain` targets: providers treat the operator as a hint
  * (semantic engines ignore it, some drop it on long queries), so off-site hits are removed here.
@@ -265,10 +282,26 @@ export function urlMatchesTargetDomains(url, domains) {
 	} catch {
 		return false;
 	}
-	const h = canonicalSiteHost(host);
-	if (domains.some((d) => matchesDomain(h, canonicalSiteHost(d)))) return true;
-	const wantsX = domains.some((d) => X_CANONICAL_HOST_RE.test(normalizeHost(d)));
-	return wantsX && (X_CANONICAL_HOST_RE.test(h) || X_MIRROR_HOST_RE.test(h));
+	return domains.some((d) => hostMatchesTargetSite(host, d));
+}
+
+/**
+ * Local enforcement of positive `site:host/path` prefixes: if a hit's host matches inline `site:` target(s)
+ * and none of those targets allow the whole host, the URL path must match at least one target's pathPrefix
+ * (segment-boundary, case-insensitive). Symmetric with `-site:host/path` exclusions.
+ */
+export function urlMatchesSitePathFilters(url, siteTargets) {
+	if (!siteTargets?.length) return true;
+	let u;
+	try {
+		u = new URL(String(url || "").trim());
+	} catch {
+		return false;
+	}
+	const matching = siteTargets.filter((t) => hostMatchesTargetSite(u.hostname, t.host));
+	if (!matching.length) return true;
+	if (matching.some((t) => !t.pathPrefix)) return true;
+	return matching.some((t) => pathMatchesPrefix(u.pathname, t.pathPrefix));
 }
 
 export function urlMatchesAnyDomain(url, domains) {

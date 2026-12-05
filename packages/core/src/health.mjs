@@ -1,22 +1,28 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { getCacheDir } from "./config.mjs";
+import { formatCooldownLeft, getCacheDir } from "./config.mjs";
 import { readJsonFile, updateJsonFile } from "./state-file.mjs";
 
+export { formatCooldownLeft };
+
 /**
- * Short-lived circuit breaker for search providers, keyed by the canonical provider id
- * (e.g. "v2ex", not "sov2ex").
+ * Circuit breaker for search/fetch providers, keyed by canonical provider id (e.g. "v2ex", not "sov2ex").
  *
- * - Server-side / transport failures (HTTP 5xx, connection resets, DNS failures, network
- *   timeouts, 9s hard-timeout / 12s single-timeout) count as strikes: STRIKES_TO_TRIP (2)
- *   within STRIKE_WINDOW_MS (10m) open the breaker for HEALTH_COOLDOWN_MS (5m).
- * - Repeated no-response cuts (soft-timeout or hedge-cut after >= softTotalMs) count as
- *   cuts: CUTS_TO_TRIP (3) consecutive cuts within STRIKE_WINDOW_MS open the breaker for
- *   HEALTH_COOLDOWN_MS with reason "no response (cut)".
- * - Query problems (HTTP 4xx), quota answers (402/429 keep per-provider cooldowns), caller
- *   aborts and fast hedge-cuts never count. Any success (including 0 hits) clears the record.
+ * - Quota / auth failures (HTTP 402 → 6h, HTTP 401 → 24h; plain HTTP 403 never counts to avoid Cloudflare/WAF
+ *   false positives; only keyed providers trigger quota cooldowns so keyless 401/402 like protected tweets or
+ *   anonymous free-tier caps are never banned long-term) open the breaker on the FIRST hit and bind to `keyId`
+ *   (sha256 prefix of the configured key) so swapping keys lifts the cooldown immediately.
+ * - Server-side / transport failures (HTTP 5xx, connection resets, DNS failures, network timeouts, 9s
+ *   hard-timeout / 12s single-timeout) count as strikes: STRIKES_TO_TRIP (2) within STRIKE_WINDOW_MS (10m)
+ *   open the breaker for HEALTH_COOLDOWN_MS (5m).
+ * - Repeated no-response cuts (soft-timeout or hedge-cut after >= softTotalMs) count as cuts: CUTS_TO_TRIP (3)
+ *   consecutive cuts within STRIKE_WINDOW_MS open the breaker for HEALTH_COOLDOWN_MS with reason "no response (cut)".
+ * - Query problems (HTTP 400/404/422), caller aborts and fast hedge-cuts never count. Any success clears the record.
  */
 export const HEALTH_COOLDOWN_MS = 5 * 60_000;
+export const QUOTA_COOLDOWN_MS = 6 * 60 * 60_000;
+export const AUTH_COOLDOWN_MS = 24 * 60 * 60_000;
 const STRIKES_TO_TRIP = 2;
 export const CUTS_TO_TRIP = 3;
 const STRIKE_WINDOW_MS = 10 * 60_000;
@@ -29,18 +35,45 @@ function stateFile() {
 /** Test hook (kept for API compatibility; health now re-reads disk on every call). */
 export function _resetProviderHealthMemory() {}
 
-/** Returns a short reason when `err` is a provider-side failure worth a strike, else "". */
-export function classifyProviderFailure(err) {
+/** Short non-reversible fingerprint of a provider's active credential ("anon" when keyless). */
+export function providerKeyId(name, config) {
+	const raw = String(config?.keys?.[name] || "").trim();
+	if (!raw) return "anon";
+	return createHash("sha256").update(raw).digest("hex").slice(0, 8);
+}
+
+/**
+ * Structured classification of a provider error, or null when it should not affect breaker state.
+ * @returns {null | { kind: "quota"|"transient", reason: string, cooldownMs: number }}
+ */
+export function classifyProviderFailureDetail(err) {
 	const msg = String(err?.message || err || "");
-	const status = msg.match(/\bHTTP (\d{3})\b/);
-	if (status) return Number(status[1]) >= 500 ? `HTTP ${status[1]}` : "";
+	const statusMatch = msg.match(/\bHTTP (\d{3})\b/);
+	const status = statusMatch ? Number(statusMatch[1]) : 0;
+
+	if (status === 402) {
+		return { kind: "quota", reason: "HTTP 402 out of credits", cooldownMs: QUOTA_COOLDOWN_MS };
+	}
+	if (status === 401) {
+		return { kind: "quota", reason: "HTTP 401 invalid key", cooldownMs: AUTH_COOLDOWN_MS };
+	}
+	// Plain HTTP 403 (Cloudflare, geo-blocks, WAF, GitHub rate limits) must never trip a long auth cooldown.
+	if (status === 403) return null;
+	if (status) {
+		return status >= 500 ? { kind: "transient", reason: `HTTP ${status}`, cooldownMs: HEALTH_COOLDOWN_MS } : null;
+	}
 	if (/^(?:hard-timeout|timeout)$/i.test(msg.trim()) || /aborted due to timeout|TimeoutError/i.test(msg) || err?.name === "TimeoutError") {
-		return "network timeout";
+		return { kind: "transient", reason: "network timeout", cooldownMs: HEALTH_COOLDOWN_MS };
 	}
 	if (/fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|socket hang up|UND_ERR/i.test(msg)) {
-		return "network error";
+		return { kind: "transient", reason: "network error", cooldownMs: HEALTH_COOLDOWN_MS };
 	}
-	return "";
+	return null;
+}
+
+/** Returns a short reason when `err` is a provider-side failure worth tripping/striking, else "". */
+export function classifyProviderFailure(err) {
+	return classifyProviderFailureDetail(err)?.reason || "";
 }
 
 export function recordProviderSuccess(name, now = Date.now()) {
@@ -52,18 +85,45 @@ export function recordProviderSuccess(name, now = Date.now()) {
 	void now;
 }
 
-/** Records a provider-side failure strike; returns true when this strike opened the breaker. */
-export function recordProviderFailure(name, err, now = Date.now()) {
-	const reason = classifyProviderFailure(err);
-	if (!reason) return false;
+/** Records a provider-side failure; returns true when this call opened the breaker. */
+export function recordProviderFailure(name, err, now = Date.now(), keyId) {
+	const detail = classifyProviderFailureDetail(err);
+	if (!detail) return false;
+	// Only keyed providers trip long quota/auth cooldowns (prevents keyless 401 on protected tweets or
+	// anonymous 402 free-tier caps from triggering 6h/24h bans or disable-config hints).
+	if (detail.kind === "quota" && (!keyId || keyId === "anon")) return false;
 	let tripped = false;
 	updateJsonFile(stateFile(), (state) => {
-		const prev = state[name] || {};
+		const prev0 = state[name] || {};
+		if (detail.kind === "quota") {
+			const sameKey = !keyId || !prev0.keyId || prev0.keyId === keyId;
+			const alreadyOpen =
+				prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now && sameKey;
+			tripped = !alreadyOpen;
+			const next = {
+				kind: "quota",
+				strikes: 1,
+				tripCount: 1,
+				lastStrikeAt: now,
+				until: now + detail.cooldownMs,
+				reason: detail.reason,
+			};
+			if (keyId) next.keyId = keyId;
+			state[name] = next;
+			return state;
+		}
+		// Keep an active quota cooldown intact for the same key; never carry a stale/rotated key's
+		// quota `until` into a new transient entry.
+		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now && (!keyId || prev0.keyId === keyId)) {
+			return null;
+		}
+		const prev = prev0.kind === "quota" ? {} : prev0;
 		const fresh = typeof prev.lastStrikeAt === "number" && now - prev.lastStrikeAt <= STRIKE_WINDOW_MS;
 		const strikes = (fresh ? prev.strikes || 0 : 0) + 1;
-		const next = { ...prev, strikes, lastStrikeAt: now, reason };
+		const next = { ...prev, kind: "transient", strikes, lastStrikeAt: now, reason: detail.reason };
+		delete next.keyId;
 		if (strikes >= STRIKES_TO_TRIP) {
-			next.until = now + HEALTH_COOLDOWN_MS;
+			next.until = now + detail.cooldownMs;
 			next.tripCount = strikes;
 			tripped = !(typeof prev.until === "number" && prev.until > now);
 		}
@@ -78,13 +138,17 @@ export function recordProviderFailure(name, err, now = Date.now()) {
  * CUTS_TO_TRIP consecutive cuts within STRIKE_WINDOW_MS open the breaker for HEALTH_COOLDOWN_MS.
  * Returns true when this cut opened the breaker.
  */
-export function recordProviderCut(name, now = Date.now()) {
+export function recordProviderCut(name, now = Date.now(), keyId) {
 	let tripped = false;
 	updateJsonFile(stateFile(), (state) => {
-		const prev = state[name] || {};
+		const prev0 = state[name] || {};
+		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now && keyId && prev0.keyId === keyId) {
+			return null;
+		}
+		const prev = prev0.kind === "quota" ? {} : prev0;
 		const fresh = typeof prev.lastCutAt === "number" && now - prev.lastCutAt <= STRIKE_WINDOW_MS;
 		const cuts = (fresh ? prev.cuts || 0 : 0) + 1;
-		const next = { ...prev, cuts, lastCutAt: now };
+		const next = { ...prev, kind: "transient", cuts, lastCutAt: now };
 		if (cuts >= CUTS_TO_TRIP) {
 			next.until = now + HEALTH_COOLDOWN_MS;
 			next.reason = "no response (cut)";
@@ -97,18 +161,30 @@ export function recordProviderCut(name, now = Date.now()) {
 	return tripped;
 }
 
-/** `{ until, reason, strikes }` while the breaker is open, else null. */
-export function providerCooldown(name, now = Date.now()) {
+/** `{ until, reason, strikes, kind, keyId? }` while the breaker is open for `keyId`, else null. */
+export function providerCooldown(name, now = Date.now(), keyId) {
 	const entry = readJsonFile(stateFile())[name];
 	if (!entry || typeof entry.until !== "number" || entry.until <= now) return null;
+	if (entry.keyId && keyId && entry.keyId !== keyId) return null;
 	return {
 		until: entry.until,
 		reason: entry.reason || "errors",
 		strikes: entry.tripCount || entry.strikes || entry.cuts || STRIKES_TO_TRIP,
+		kind: entry.kind || "transient",
+		...(entry.keyId ? { keyId: entry.keyId } : {}),
 	};
 }
 
 export function describeCooldown(name, cd, now = Date.now()) {
-	const mins = Math.max(1, Math.ceil((cd.until - now) / 60_000));
-	return `${name} (cooling down: ${cd.reason} x${cd.strikes}, ${mins}m left)`;
+	const left = formatCooldownLeft(cd.until, now);
+	if (cd.kind === "quota") {
+		return `${name} (cooling down: ${cd.reason}, ${left} left)`;
+	}
+	return `${name} (cooling down: ${cd.reason} x${cd.strikes}, ${left} left)`;
+}
+
+export function formatQuotaDisableHint(name, detail) {
+	const hrs = Math.max(1, Math.round((detail?.cooldownMs || QUOTA_COOLDOWN_MS) / 3_600_000));
+	const reason = detail?.reason || "quota exhausted";
+	return `${name}: ${reason}, skipped for ${hrs}h; to stop retrying: oms providers disable ${name}`;
 }

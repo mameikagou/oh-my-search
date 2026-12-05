@@ -361,7 +361,7 @@ test("objective: remote excerpt is returned but never cached as the full documen
 // GitHub route
 // ---------------------------------------------------------------------------
 
-test("parseGithubUrl routes blob/issue/pull/releases and ignores other pages", () => {
+test("parseGithubUrl routes user/repo/blob/issue/pull/releases and ignores other pages", () => {
 	assert.deepEqual(
 		{ ...parseGithubUrl("https://github.com/o/r/blob/main/src/a.ts#L3-L9"), fragment: undefined },
 		{ kind: "blob", owner: "o", repo: "r", rawPath: "main/src/a.ts", ref: "main", filePath: "src/a.ts", fragment: undefined },
@@ -370,7 +370,9 @@ test("parseGithubUrl routes blob/issue/pull/releases and ignores other pages", (
 	assert.equal(parseGithubUrl("https://github.com/o/r/issues/7").number, 7);
 	assert.equal(parseGithubUrl("https://github.com/o/r/releases/tag/v1.2.0").tag, "v1.2.0");
 	assert.equal(parseGithubUrl("https://github.com/o/r/releases/latest").latest, true);
-	assert.equal(parseGithubUrl("https://github.com/o/r"), null);
+	assert.deepEqual(parseGithubUrl("https://github.com/o/r"), { kind: "repo", owner: "o", repo: "r", fragment: "" });
+	assert.deepEqual(parseGithubUrl("https://github.com/o"), { kind: "user", owner: "o", reposOnly: false, fragment: "" });
+	assert.equal(parseGithubUrl("https://github.com/o/r/settings"), null);
 	assert.equal(parseGithubUrl("https://github.com/settings/tokens/1"), null);
 	assert.equal(parseGithubUrl("https://gitlab.com/o/r/issues/1"), null);
 });

@@ -1,10 +1,12 @@
 /**
  * Structured GitHub fetch route (used automatically by fetchPage for github.com URLs).
  *
- *   blob/raw   -> raw.githubusercontent.com (0 REST quota)
- *   issues/N   -> issue + latest comments page          (2 REST calls)
- *   pull/N     -> pull + latest comments + latest commits (3 calls; +reviews when quota allows)
- *   releases   -> releases API (1 call; releases.atom fallback when quota is exhausted)
+ *   blob/raw      -> raw.githubusercontent.com (0 REST quota)
+ *   user/org      -> user profile + pushed repos + raw profile README (1–2 REST calls)
+ *   repo root     -> repo metadata + raw README (1 REST call; /readme fallback = 2 max)
+ *   issues/N      -> issue + latest comments page          (2 REST calls)
+ *   pull/N        -> pull + latest comments + latest commits (3 calls; +reviews when quota allows)
+ *   releases      -> releases API (1 call; releases.atom fallback when quota is exhausted)
  *
  * Auth: GITHUB_TOKEN / GH_TOKEN / config githubToken. `gh auth token` is consulted
  * ONLY when OMS_GITHUB_USE_GH_CLI=1 (or config githubUseGhCli: true).
@@ -25,10 +27,12 @@ const MAX_COMMITS_SHOWN = 10;
 const BODY_LIMIT = 4000;
 const COMMENT_LIMIT = 3000;
 const GH_CLI_CACHE_MS = 10 * 60 * 1000;
-const RESERVED_OWNERS = new Set([
+export const RESERVED_OWNERS = new Set([
 	"settings", "orgs", "marketplace", "explore", "topics", "search", "notifications",
 	"sponsors", "login", "join", "features", "pricing", "about", "collections", "trending",
 	"apps", "users", "enterprise", "customer-stories", "security", "codespaces", "new",
+	"issues", "pulls", "advisories", "copilot", "dashboard", "stars", "watching", "readme",
+	"resources", "solutions", "site", "contact", "account", "events",
 ]);
 const MAINTAINER_ROLES = new Set(["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]);
 
@@ -44,8 +48,9 @@ export class GithubQuotaError extends Error {
 // ---------------------------------------------------------------------------
 
 /**
- * @returns {null | { kind: "blob"|"issue"|"pull"|"releases", owner: string, repo: string,
- *   number?: number, rawPath?: string, filePath?: string, ref?: string, tag?: string, latest?: boolean, fragment: string }}
+ * @returns {null | { kind: "blob"|"issue"|"pull"|"releases"|"user"|"repo", owner: string, repo?: string,
+ *   reposOnly?: boolean, number?: number, rawPath?: string, filePath?: string, ref?: string, tag?: string,
+ *   latest?: boolean, fragment: string }}
  */
 export function parseGithubUrl(rawUrl) {
 	let u;
@@ -72,13 +77,25 @@ export function parseGithubUrl(rawUrl) {
 		return { kind: "blob", owner, repo, rawPath: rest.join("/"), ref: rest[0], filePath: rest.slice(1).join("/"), fragment };
 	}
 	if (host !== "github.com") return null;
-	if (segs.length < 3) return null;
-	const [owner, repoRaw, section, ...rest] = segs;
-	const repo = repoRaw.replace(/\.git$/i, "");
-	if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
+	if (segs.length === 0) return null;
 
-	if (!isSafeRepoName(owner) || !isSafeRepoName(repo)) return null;
+	const owner = segs[0];
+	if (RESERVED_OWNERS.has(owner.toLowerCase()) || !isSafeRepoName(owner)) return null;
 
+	if (segs.length === 1) {
+		const tab = (u.searchParams.get("tab") || "").trim().toLowerCase();
+		if (tab && tab !== "repositories") return null;
+		return { kind: "user", owner, reposOnly: tab === "repositories", fragment };
+	}
+
+	const repo = segs[1].replace(/\.git$/i, "");
+	if (!isSafeRepoName(repo)) return null;
+
+	if (segs.length === 2) {
+		return { kind: "repo", owner, repo, fragment };
+	}
+
+	const [, , section, ...rest] = segs;
 	if (section === "blob" && rest.length >= 2) {
 		// Segments are re-encoded one by one for raw.githubusercontent.com, so a decoded `..` or an encoded `%2F`
 		// would let `/nodejs/node/blob/main/..%2F..%2F..%2Fother%2Frepo%2F…` read another repository. Reject.
@@ -317,11 +334,26 @@ async function ghApi(apiPath, ctx) {
 	const data = JSON.parse(body);
 	const etag = response.headers.get("etag");
 	if (etag) {
-		// Anonymous answers are public by definition; with a token only repos confirmed public go to disk.
-		const isPublic = !ctx.token || (ctx.owner && knownRepoPublic(ctx.owner, ctx.repo) === true);
+		// Anonymous answers are public by definition; with a token only public user endpoints or repos confirmed public go to disk.
+		const isPublic = !ctx.token || ctx.alwaysPublic || (ctx.owner && ctx.repo && knownRepoPublic(ctx.owner, ctx.repo) === true);
 		store.set(key, { etag, body }, { disk: Boolean(isPublic) });
 	}
 	return data;
+}
+
+async function ghApiRaw(apiPath, ctx) {
+	const headers = { ...apiHeaders(ctx.token), accept: "application/vnd.github.raw" };
+	const { response, body } = await fetchText(`${API}${apiPath}`, {
+		method: "GET",
+		headers,
+		timeoutMs: 10000,
+		signal: ctx.signal,
+	});
+	ctx.calls++;
+	const rate = recordRate(ctx.authKind, response.headers);
+	if (rate) ctx.remaining = rate.remaining;
+	if (!response.ok) return null;
+	return body.replace(/\r\n?/g, "\n");
 }
 
 function canAfford(ctx, n) {
@@ -422,10 +454,10 @@ async function fetchLatestComments(ctx, base, count) {
 // Route handlers
 // ---------------------------------------------------------------------------
 
-async function fetchBlob(route, auth, signal) {
-	const encodedPath = route.rawPath.split("/").map(encodeURIComponent).join("/");
-	const rawUrl = `https://raw.githubusercontent.com/${route.owner}/${route.repo}/${encodedPath}`;
-	if (!new URL(rawUrl).pathname.startsWith(`/${route.owner}/${route.repo}/`)) {
+async function fetchRawGithubFile(owner, repo, rawPath, auth, signal) {
+	const encodedPath = rawPath.split("/").map(encodeURIComponent).join("/");
+	const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodedPath}`;
+	if (!new URL(rawUrl).pathname.startsWith(`/${owner}/${repo}/`)) {
 		throw new Error("unsafe GitHub blob path");
 	}
 	const attempt = async (token) => {
@@ -439,20 +471,188 @@ async function fetchBlob(route, auth, signal) {
 		res = await attempt(auth.token);
 		isPrivate = res.response.ok;
 	}
-	if (!res.response.ok) throw new Error(`raw.githubusercontent HTTP ${res.response.status}`);
+	if (!res.response.ok) {
+		return { ok: false, status: res.response.status, encodedPath };
+	}
 	const ctype = String(res.response.headers.get("content-type") || "").toLowerCase();
 	if (/^(image|video|audio)\//.test(ctype) || ctype.includes("octet-stream") || res.body.includes("\u0000")) {
 		throw new Error("binary file; not rendered as text");
 	}
 	return {
+		ok: true,
+		status: res.response.status,
+		body: res.body.replace(/\r\n?/g, "\n"),
+		isPrivate,
+		truncated: Boolean(res.truncated),
+		encodedPath,
+	};
+}
+
+async function fetchBlob(route, auth, signal) {
+	const res = await fetchRawGithubFile(route.owner, route.repo, route.rawPath, auth, signal);
+	if (!res.ok) throw new Error(`raw.githubusercontent HTTP ${res.status}`);
+	return {
 		title: `${route.owner}/${route.repo}: ${route.filePath || route.rawPath} @ ${route.ref || "?"}`,
-		finalUrl: `https://github.com/${route.owner}/${route.repo}/blob/${encodedPath}`,
-		content: res.body.replace(/\r\n?/g, "\n"),
+		finalUrl: `https://github.com/${route.owner}/${route.repo}/blob/${res.encodedPath}`,
+		content: res.body,
 		source: "github",
 		githubKind: "blob",
-		private: isPrivate,
-		upstreamTruncated: Boolean(res.truncated),
+		private: res.isPrivate,
+		upstreamTruncated: res.truncated,
 		apiCalls: 0,
+	};
+}
+
+function formatRepoListItem(r, owner = "") {
+	const meta = [];
+	if (typeof r.stargazers_count === "number") meta.push(`★${r.stargazers_count}`);
+	if (typeof r.forks_count === "number" && r.forks_count > 0) meta.push(`${r.forks_count} forks`);
+	if (r.language) meta.push(r.language);
+	if (r.fork) meta.push("fork");
+	if (r.archived) meta.push("archived");
+	const dates = [];
+	if (r.pushed_at) dates.push(`pushed ${String(r.pushed_at).slice(0, 10)}`);
+	if (r.created_at) dates.push(`created ${String(r.created_at).slice(0, 10)}`);
+	const desc = r.description ? ` — ${oneLine(r.description, 220)}` : "";
+	const tail = [...meta, ...dates].filter(Boolean).join(" · ");
+	const repoUrl = r.html_url || (r.full_name ? `https://github.com/${r.full_name}` : owner && r.name ? `https://github.com/${owner}/${r.name}` : "");
+	return `- **${r.name || r.full_name}** (${tail || "repo"})${desc}${repoUrl ? `\n  ${repoUrl}` : ""}`;
+}
+
+async function fetchUser(route, ctx, auth) {
+	const ownerEnc = encodeURIComponent(route.owner);
+	if (route.reposOnly) {
+		const rawRepos = await ghApi(`/users/${ownerEnc}/repos?sort=pushed&per_page=30`, ctx);
+		const repos = Array.isArray(rawRepos) ? rawRepos.filter((r) => r && !r.private) : [];
+		const list = repos.length ? repos.map((r) => formatRepoListItem(r, route.owner)).join("\n") : "(no public repositories)";
+		return {
+			title: `@${route.owner} — repositories`,
+			finalUrl: `https://github.com/${route.owner}?tab=repositories`,
+			content: `# @${route.owner} — Public repositories (${repos.length} shown, sorted by last push)\n\n${list}`,
+			source: "github",
+			githubKind: "user",
+			knownPublic: true,
+			meta: { reposShown: repos.length },
+		};
+	}
+
+	const user = await ghApi(`/users/${ownerEnc}`, ctx);
+	const isOrg = user?.type === "Organization";
+	const readmeRepo = isOrg ? ".github" : route.owner;
+	const readmePath = isOrg ? "HEAD/profile/README.md" : "HEAD/README.md";
+	let reposError = "";
+	const [rawRepos, rawReadme] = await Promise.all([
+		ghApi(`/users/${ownerEnc}/repos?sort=pushed&per_page=30`, ctx).catch((err) => {
+			reposError = err?.message || String(err);
+			return null;
+		}),
+		// GitHub only renders profile READMEs from public repos; always fetch anonymously so a private
+		// <owner>/<owner> repo can never leak via token retry into a disk-cached knownPublic page.
+		fetchRawGithubFile(route.owner, readmeRepo, readmePath, { token: "" }, ctx.signal).catch(() => null),
+	]);
+	const repos = Array.isArray(rawRepos) ? rawRepos.filter((r) => r && !r.private) : [];
+	const login = user.login || route.owner;
+	const heading = user.name ? `${user.name} (@${login})` : `@${login}`;
+	const stats = [
+		`**${user.type || "User"}**`,
+		`${user.public_repos ?? repos.length} public repos`,
+		`${user.followers ?? 0} followers`,
+		!isOrg ? `${user.following ?? 0} following` : "",
+		user.created_at ? `joined ${String(user.created_at).slice(0, 10)}` : "",
+	].filter(Boolean).join(" · ");
+	const details = [
+		user.bio ? oneLine(user.bio, 400) : "",
+		[
+			user.company ? `Company: ${user.company}` : "",
+			user.location ? `Location: ${user.location}` : "",
+			user.blog ? `Website: ${user.blog}` : "",
+			user.twitter_username ? `X/Twitter: @${user.twitter_username}` : "",
+		].filter(Boolean).join(" · "),
+		user.html_url || `https://github.com/${login}`,
+	].filter(Boolean);
+
+	const sections = [`# ${heading}\n${stats}\n${details.join("\n")}`];
+	if (rawReadme?.ok && rawReadme.body.trim()) {
+		sections.push(`## Profile README\n${clip(bodyToMarkdown(rawReadme.body), 8000, user.html_url || "")}`);
+	}
+	const repoSection = reposError
+		? `## Public repositories\n_Repository list unavailable: ${reposError}_`
+		: `## Public repositories (${repos.length} shown, sorted by last push)\n${repos.length ? repos.map((r) => formatRepoListItem(r, login)).join("\n") : "(no public repositories)"}`;
+	sections.push(repoSection);
+
+	return {
+		title: heading,
+		finalUrl: user.html_url || `https://github.com/${login}`,
+		content: sections.join("\n\n"),
+		source: "github",
+		githubKind: "user",
+		knownPublic: true,
+		updatedAt: String(user.updated_at || "").slice(0, 10) || undefined,
+		meta: {
+			type: user.type || "User",
+			publicRepos: user.public_repos ?? repos.length,
+			followers: user.followers ?? 0,
+		},
+	};
+}
+
+async function fetchRepo(route, ctx, auth) {
+	const ownerEnc = encodeURIComponent(route.owner);
+	const repoEnc = encodeURIComponent(route.repo);
+	const [repo, rawReadme] = await Promise.all([
+		ghApi(`/repos/${ownerEnc}/${repoEnc}`, ctx),
+		fetchRawGithubFile(route.owner, route.repo, "HEAD/README.md", auth, ctx.signal).catch(() => null),
+	]);
+	let readmeBody = rawReadme?.ok ? rawReadme.body : "";
+	if (!readmeBody && canAfford(ctx, 1)) {
+		readmeBody = (await ghApiRaw(`/repos/${ownerEnc}/${repoEnc}/readme`, ctx).catch(() => "")) || "";
+	}
+
+	const fullName = repo.full_name || `${route.owner}/${route.repo}`;
+	const flags = [
+		repo.private ? "private" : "",
+		repo.archived ? "archived" : "",
+		repo.fork ? `fork${repo.parent?.full_name ? ` of ${repo.parent.full_name}` : ""}` : "",
+	].filter(Boolean);
+	const stats = [
+		`★${repo.stargazers_count ?? 0}`,
+		`${repo.forks_count ?? 0} forks`,
+		`${repo.open_issues_count ?? 0} open issues`,
+		repo.language || "",
+		repo.license?.spdx_id && repo.license.spdx_id !== "NOASSERTION" ? repo.license.spdx_id : "",
+		repo.pushed_at ? `pushed ${fmtTime(repo.pushed_at)}` : "",
+		repo.created_at ? `created ${String(repo.created_at).slice(0, 10)}` : "",
+	].filter(Boolean).join(" · ");
+
+	const header = [
+		`# ${fullName}${flags.length ? ` (${flags.join(", ")})` : ""}`,
+		stats,
+		repo.description ? oneLine(repo.description, 500) : "",
+		repo.homepage ? `Homepage: ${repo.homepage}` : "",
+		Array.isArray(repo.topics) && repo.topics.length ? `Topics: ${repo.topics.join(", ")}` : "",
+		repo.html_url || `https://github.com/${fullName}`,
+	].filter(Boolean).join("\n");
+
+	const sections = [header];
+	if (readmeBody.trim()) {
+		sections.push(`## README\n${bodyToMarkdown(readmeBody)}`);
+	}
+	return {
+		title: fullName,
+		finalUrl: repo.html_url || `https://github.com/${fullName}`,
+		content: sections.join("\n\n"),
+		source: "github",
+		githubKind: "repo",
+		knownPublic: repo.private === false,
+		updatedAt: String(repo.pushed_at || repo.updated_at || "").slice(0, 10) || undefined,
+		meta: {
+			stars: repo.stargazers_count ?? 0,
+			forks: repo.forks_count ?? 0,
+			openIssues: repo.open_issues_count ?? 0,
+			language: repo.language || null,
+			archived: Boolean(repo.archived),
+			fork: Boolean(repo.fork),
+		},
 	};
 }
 
@@ -690,7 +890,7 @@ async function fetchReleasesAtom(route, signal) {
 export async function fetchGithub(url, opts = {}) {
 	const { config, signal } = opts;
 	const route = parseGithubUrl(url);
-	if (!route) throw new Error("not a supported GitHub issue/PR/release/blob URL");
+	if (!route) throw new Error("not a supported GitHub user/repo/issue/PR/release/blob URL");
 
 	const auth = await resolveGithubToken(config);
 	if (route.kind === "blob") return fetchBlob(route, auth, signal);
@@ -705,7 +905,21 @@ export async function fetchGithub(url, opts = {}) {
 		remaining: knownRemaining(authKind),
 		owner: route.owner,
 		repo: route.repo,
+		alwaysPublic: route.kind === "user",
 	};
+
+	if (route.kind === "user") {
+		const need = route.reposOnly ? 1 : 2;
+		if (!canAfford(ctx, need)) throw quotaError(authKind);
+		const res = await fetchUser(route, ctx, auth);
+		return finalize(res, ctx, auth, null, route);
+	}
+
+	if (route.kind === "repo") {
+		if (!canAfford(ctx, 2)) throw quotaError(authKind);
+		const res = await fetchRepo(route, ctx, auth);
+		return finalize(res, ctx, auth, null, route);
+	}
 
 	if (route.kind === "releases") {
 		if (!canAfford(ctx, 1)) return fetchReleasesAtom(route, signal);
@@ -749,7 +963,7 @@ async function finalize(res, ctx, auth, visibility, route) {
 		// The payload already answered (issue URL rerouted to a PR): the speculative lookup is moot, but let it
 		// finish here so it can't outlive this call; its (equal) answer is overwritten by the payload's below.
 		await settle(visibility);
-		if (knownRepoPublic(route.owner, route.repo) !== knownPublic) recordRepoPublic(route.owner, route.repo, knownPublic);
+		if (route.repo && knownRepoPublic(route.owner, route.repo) !== knownPublic) recordRepoPublic(route.owner, route.repo, knownPublic);
 	} else if (auth.token && visibility) {
 		knownPublic = await visibility;
 	}

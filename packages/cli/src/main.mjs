@@ -28,6 +28,7 @@ const {
 	PROVIDER_CATALOG,
 	resolveProviderList,
 	search,
+	updateDisabledProviders,
 } = core;
 
 const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,19 +53,21 @@ export function printMainHelp() {
 	console.log(`${NAME} v${CLI_VERSION} (alias: oms) — zero-dependency multi-source web search & clean page fetch
 
 Commands:
-  search <query...>   multi-source search, consensus first            (alias: s)
-  fetch <url>         clean Markdown with honest pagination            (alias: f)
-  providers           active sources, quotas and optional keys         (alias: status)
-  update [--check]    check for / install a newer version
-  help config         environment variables, config file, optional keys
+  search <query...>              multi-source search, consensus first            (alias: s)
+  fetch <url>                    clean Markdown with honest pagination            (alias: f)
+  providers [disable|enable id]  sources, quotas, disable out-of-credit ones      (alias: status)
+  update [--check]               check for / install a newer version
+  help config                    environment variables, config file, optional keys
 
 Examples:
   ${NAME} search "vite hmr broken" -site:csdn.net --recency month
   ${NAME} search claude --dangerously-skip-permissions
   ${NAME} fetch https://github.com/owner/repo/pull/123
   ${NAME} fetch <url> --objective "refund policy"   # only the relevant passages
+  ${NAME} providers disable keenable                # stop retrying an out-of-credit source
 
-Leave --provider unset: auto already routes X posts, GitHub issue/PR/release/file URLs and JS-heavy pages.
+Leave --provider unset: auto already routes X posts, GitHub profile/repo/issue/PR/release/file URLs and JS-heavy pages.
+When a source keeps returning HTTP 402 / out of credits or an invalid key, run \`${NAME} providers disable <id>\` and tell the user to run \`${NAME} providers enable <id>\` after refilling or rotating the key.
 MCP server: oh-my-search-mcp (installed alongside), or npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp
 ${HELP_FOOTER}`);
 }
@@ -102,7 +105,7 @@ function printFetchHelp() {
   --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
   -p, --provider <mode>    Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
 
-auto routes X/Twitter posts and GitHub issue/PR/release/file URLs (#L10-L40 anchors) by itself.
+auto routes X/Twitter posts and GitHub profile/repo/issue/PR/release/file URLs (#L10-L40 anchors) by itself.
 
 Examples:
   ${NAME} fetch https://github.com/owner/repo/blob/main/src/index.ts#L10-L60
@@ -111,10 +114,22 @@ Examples:
 }
 
 function printProvidersHelp() {
-	console.log(`${NAME} providers [--json]   (alias: status)
+	console.log(`${NAME} providers [--json]                  (alias: status)
+${NAME} providers disable <id...> [--json]
+${NAME} providers enable <id...> [--json]
 
-Lists every source with its status (on / on-demand / fallback / off), whether it is in the default
-search pool, search/fetch capability, env var, free quota and signup page. Paid sources are marked.
+Lists every source with its status (on / on-demand / fallback / off / disabled / cooldown), whether
+it is in the default search pool, search/fetch capability, env var, free quota and signup page.
+Paid sources are marked.
+
+Disabling a source saves it to \`disabledProviders\` in ${getConfigPath()} (preserving existing keys,
+mode 0600) so auto search, vertical routing, and fetch skip it. \`enable\` re-enables it and clears
+any active cooldown. Explicit \`-p <id>\` still tries a disabled source with a note.
+
+Agent guidance: if a source keeps failing with HTTP 402 / out of credits or an invalid API key,
+run \`${NAME} providers disable <id>\` proactively and tell the user to run
+\`${NAME} providers enable <id>\` after refilling credits or replacing the key.
+
 Configure keys: ${NAME} help config`);
 }
 
@@ -155,9 +170,14 @@ function printConfigHelp() {
 		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
 		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
 		`  config "rank": { "demoteHosts": [...], "preferHosts": [...] }   tune search ranking by host`,
+		`  config "disabledProviders": ["keenable", ...]   skip disabled sources in auto search/fetch (manage via \`${NAME} providers disable|enable <id>\`)`,
 		`  SEARXNG_TOKEN, SEARXNG_BASIC_USERNAME/PASSWORD   auth for a self-hosted SearXNG endpoint`,
 		`  HTTPS_PROXY / HTTP_PROXY  honored automatically (Node ≥ 22.16)`,
 		`  Legacy FREE_WEB_* variables and ~/.config/free-web/config.json are still read (OMS_* wins).`,
+		``,
+		`Out of credits / invalid key: HTTP 402 cools down for 6h and HTTP 401 for 24h automatically (lifted`,
+		`immediately if you replace the key). To disable a source persistently, run \`${NAME} providers disable <id>\``,
+		`and tell the user to run \`${NAME} providers enable <id>\` after refilling or rotating the key.`,
 		``,
 		`Helping a user add a free key: run \`${NAME} providers\` and share the clickable signup URLs and`,
 		`free quotas from "Optional free-tier API keys" directly in chat so the user can click to grab one,`,
@@ -332,8 +352,34 @@ function cmdProviders(argv) {
 		printProvidersHelp();
 		return;
 	}
-	const { flags } = parsed;
-	if (parsed.pos.length) usageError(`Unexpected argument: ${parsed.pos[0]} (providers takes no arguments)`);
+	const { flags, pos } = parsed;
+	if (pos.length > 0) {
+		const action = String(pos[0] || "").toLowerCase();
+		if (action !== "disable" && action !== "enable") {
+			usageError(`Unexpected argument: ${pos[0]} (use "${NAME} providers", "${NAME} providers disable <id...>", or "${NAME} providers enable <id...>")`);
+		}
+		const targets = pos.slice(1);
+		if (!targets.length) usageError(`Usage: ${NAME} providers ${action} <provider...>`);
+		let res;
+		try {
+			res = updateDisabledProviders(action, targets);
+		} catch (err) {
+			if (err?.code === "OMS_INVALID_PROVIDER") usageError(err.message);
+			throw err;
+		}
+		if (flags["--json"]) {
+			console.log(JSON.stringify({ action, ...res }, null, 2));
+			return;
+		}
+		if (action === "disable") {
+			console.log(`Disabled: ${res.ids.join(", ")} (saved to ${res.configPath})`);
+			console.log(`Re-enable after refilling credits or rotating the key: ${NAME} providers enable ${res.ids.join(" ")}`);
+		} else {
+			console.log(`Enabled: ${res.ids.join(", ")} (cooldown cleared; saved to ${res.configPath})`);
+		}
+		return;
+	}
+
 	const config = loadConfig();
 	const rows = getProviderStatuses(config);
 	if (flags["--json"]) {
@@ -342,18 +388,29 @@ function cmdProviders(argv) {
 	}
 
 	console.log(`${NAME} providers (config: ${getConfigPath()})\n`);
-	console.log("Provider   Status               Default  Capabilities   Env Var");
-	console.log("---------  -------------------  -------  -------------  ----------------");
+	console.log("Provider   Status                   Default  Capabilities   Env Var");
+	console.log("---------  -----------------------  -------  -------------  ----------------");
 	for (const r of rows) {
 		const caps = [r.supportsSearch ? "search" : null, r.supportsFetch ? "fetch" : null]
 			.filter(Boolean)
 			.join("+");
 		console.log(
-			`${r.id.padEnd(9)}  ${r.status.padEnd(19)}  ${(r.inDefaultPool ? "yes" : "no").padEnd(7)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
+			`${r.id.padEnd(9)}  ${r.status.padEnd(23)}  ${(r.inDefaultPool ? "yes" : "no").padEnd(7)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
 		);
 	}
 
-	const upgradeable = rows.filter((r) => !r.paid && r.signupUrl && !r.status.includes("keyed") && !r.status.includes("configured"));
+	const disabledRows = rows.filter((r) => r.disabled);
+	if (disabledRows.length) {
+		console.log(`\nDisabled in config: ${disabledRows.map((r) => r.id).join(", ")}`);
+		console.log(`  Re-enable with: ${NAME} providers enable ${disabledRows.map((r) => r.id).join(" ")}`);
+	}
+	const quotaCooldownRows = rows.filter((r) => r.cooldown?.kind === "quota");
+	if (quotaCooldownRows.length) {
+		console.log(`\nCooling down due to credits/key errors: ${quotaCooldownRows.map((r) => `${r.id} (${r.cooldown.reason})`).join(", ")}`);
+		console.log(`  Disable persistently: ${NAME} providers disable ${quotaCooldownRows.map((r) => r.id).join(" ")}`);
+	}
+
+	const upgradeable = rows.filter((r) => !r.paid && !r.disabled && r.signupUrl && !config.keys?.[r.id] && !r.status.includes("configured"));
 	if (upgradeable.length) {
 		console.log("\nOptional free-tier API keys (set env var or add to config file):");
 		for (const r of upgradeable) {

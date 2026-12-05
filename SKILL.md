@@ -17,6 +17,8 @@ oms fetch "<url>"                    # clean Markdown; footer shows total length
 oms fetch "<url>" --offset <n>       # continue a long page (served from a 10-minute local cache)
 oms fetch "<url>" --objective "<q>"  # relevant passages only (remote or local zero-dep BM25; output says if not applied)
 oms providers                        # active providers, quotas, env var names, signup links
+oms providers disable <id>           # stop retrying an out-of-credit / invalid-key provider
+oms providers enable <id>            # re-enable a provider and clear its cooldown
 oms update --check                   # check for newer releases on GitHub
 ```
 
@@ -24,7 +26,8 @@ Flags and settings live in the CLI, not here — don't guess them from memory: *
 
 ## Principles
 
-- **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub issue/PR/release/file URLs (structured state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
+- **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub profile/repo/issue/PR/release/file URLs (structured profile repos, README, state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
+- **Out-of-credit or invalid-key providers:** HTTP 402 cools down automatically for 6h and HTTP 401 for 24h (lifted immediately when a new key is set). When a provider repeatedly fails with HTTP 402 / quota exhausted / invalid key, proactively run `oms providers disable <id>` and tell the user to run `oms providers enable <id>` after refilling credits or rotating the key.
 - **Trust the pagination footer.** `[oh-my-search: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
 - **Time-sensitive questions:** add `--recency day|week|month` (buckets in-window dates first) and check dates shown next to each hit (`published`, `updated …`, or `crawled …` = when the engine last saw it). Prices, flash sales and stock change by the minute: a snippet is only a crawler snapshot — verify on the target page with `oms fetch <url> --no-cache` before concluding.
 - **GitHub API quota:** anonymous is 60 req/h (`ETag 304` hits cost 0 quota). `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `OMS_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.

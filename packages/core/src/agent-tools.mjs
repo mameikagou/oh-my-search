@@ -30,6 +30,7 @@ export const WEB_SEARCH_TOOL = {
 		"For time-sensitive questions (latest/today/still working?), set recencyFilter and check the dates shown next to each result.",
 		"Follow up with fetch_content when you need the full text of a result URL.",
 		"Never block a search to ask for keys; if anonymous 402/429 limits recur or recall is weak, run `oms providers` once and share clickable free-tier signup links directly with the user.",
+		"If a provider keeps failing with HTTP 402 / out of credits or an invalid API key, proactively run `oms providers disable <id>` to stop retrying it and tell the user to run `oms providers enable <id>` after refilling or replacing the key.",
 	],
 	inputSchema: {
 		type: "object",
@@ -78,11 +79,11 @@ export const FETCH_CONTENT_TOOL = {
 	name: "fetch_content",
 	title: "Fetch Content (oh-my-search)",
 	description:
-		"Fetch public HTTP(S) URL(s) and return clean Markdown. Routing is automatic: X/Twitter posts and GitHub issue/PR/release/file URLs get structured output (state, latest comments/commits), other pages fall back across several readers. Long pages are paginated: the footer reports total length and the next `offset`; re-reading the same URL within 10 minutes is served from a local cache.",
+		"Fetch public HTTP(S) URL(s) and return clean Markdown. Routing is automatic: X/Twitter posts and GitHub profile/repo/issue/PR/release/file URLs get structured output (profile repos, README, state, latest comments/commits), other pages fall back across several readers. Long pages are paginated: the footer reports total length and the next `offset`; re-reading the same URL within 10 minutes is served from a local cache.",
 	promptSnippet:
-		"Use fetch_content to read web pages, X posts, and GitHub issues/PRs/releases/files cleanly. Page long docs with `offset`; pass `objective` to extract only relevant passages.",
+		"Use fetch_content to read web pages, X posts, and GitHub profiles/repos/issues/PRs/releases/files cleanly. Page long docs with `offset`; pass `objective` to extract only relevant passages.",
 	promptGuidelines: [
-		"Use fetch_content to read public HTTP(S) pages; leave provider unset — routing (X posts, GitHub issues/PRs/releases/files, JS-heavy pages) is automatic.",
+		"Use fetch_content to read public HTTP(S) pages; leave provider unset — routing (X posts, GitHub profiles/repos/issues/PRs/releases/files, JS-heavy pages) is automatic.",
 		"When the footer says more text remains, call fetch_content again with the same url and the given offset (served from cache, no refetch).",
 		"Pass `objective` on long docs to get only relevant passages; the output says when the objective could not be applied.",
 		"For a specific line range of a GitHub file, fetch the blob URL with an anchor like #L10-L40.",
