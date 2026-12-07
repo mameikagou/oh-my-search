@@ -11,7 +11,7 @@ export const RECENCY_VALUES = Object.freeze(["day", "week", "month", "year"]);
 export const SEARCH_SPEC = {
 	lenient: true,
 	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--max-snippet"],
-	boolFlags: ["--json"],
+	boolFlags: ["--json", "--no-cache"],
 	integerFlags: ["-n", "--num", "--max-snippet"],
 	listFlags: ["--domain", "--exclude-domain"],
 	// Value-driven short aliases: in lenient mode they only count as flags when the value is valid
@@ -49,6 +49,13 @@ export const UPDATE_SPEC = {
 	lenient: false,
 	valueFlags: [],
 	boolFlags: ["--check", "--force"],
+	integerFlags: [],
+};
+
+export const QUOTA_SPEC = {
+	lenient: false,
+	valueFlags: [],
+	boolFlags: ["--json", "--offline"],
 	integerFlags: [],
 };
 

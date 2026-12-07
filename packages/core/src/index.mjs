@@ -2,13 +2,14 @@ import {
 	ALL_PROVIDER_IDS,
 	getDefaultSearchProviders,
 	getProviderStatuses as configGetProviderStatuses,
+	isFallbackProvider,
 	isProviderDisabled,
 	loadConfig,
 	PROVIDER_CATALOG,
 	resolveCanonicalProviderId,
 	updateDisabledProviders as configUpdateDisabledProviders,
 } from "./config.mjs";
-import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.mjs";
+import { canonicalCacheUrl, getPageStore, getSearchStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
 import { assertHttpUrl, assertPublicUrl, fetchText, isHttpUrl, normalizeRecency, redactUrlCredentials, USER_AGENT } from "./http.mjs";
@@ -25,6 +26,7 @@ import {
 import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
+import { recordUsage } from "./usage.mjs";
 import { fetchAnysearch, isAnysearchCoolingDown, searchAnysearch } from "./providers/anysearch.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
@@ -145,8 +147,27 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 /** A slow exclusive vertical starts the general pool in parallel after this long. */
 const VERTICAL_HEDGE_MS = 2500;
-/** Any fallback pool still gets at least this much time even when the shared deadline is near. */
-const MIN_FALLBACK_BUDGET_MS = 3000;
+/** Any fallback pool (second tier, general pool after a vertical, ddg) still gets at least this much time even when
+ * the shared deadline is near; covers the slowest second-tier source (Tavily max ~3.4s). */
+const MIN_FALLBACK_BUDGET_MS = 4500;
+
+/** Everything that changes which sources run or how hits are cut; cooldowns are left out (they heal within minutes). */
+function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, num, maxSnippet, config }) {
+	const keyIds = PROVIDER_CATALOG.filter((p) => p.supportsSearch).map((p) => `${p.id}:${providerKeyId(p.id, config)}`);
+	return JSON.stringify([
+		rawProvider,
+		String(rawQuery).replace(/\s+/g, " ").trim(),
+		[...(domains || [])].sort(),
+		[...(excludeDomains || [])].sort(),
+		recency || "",
+		num,
+		maxSnippet,
+		[...(config.disabledProviders || [])].sort(),
+		config.fallbackProviders ? [...config.fallbackProviders].sort() : null,
+		keyIds,
+		config.searxng?.endpoint || "",
+	]);
+}
 
 export async function search(query, options = {}) {
 	const config = options.config || loadConfig();
@@ -176,6 +197,22 @@ export async function search(query, options = {}) {
 		);
 		err.code = "OMS_EMPTY_QUERY"; // input error: CLI exits 2, agent tools report it as bad input
 		throw err;
+	}
+
+	const searchStore = isCacheDisabledByEnv() ? null : options.searchStore || getSearchStore();
+	const cacheKey = searchCacheKey({
+		rawProvider,
+		rawQuery: parsedQuery.rawQuery,
+		domains,
+		excludeDomains,
+		recency,
+		num,
+		maxSnippet,
+		config,
+	});
+	const cachedEntry = searchStore && !options.noCache ? searchStore.get(cacheKey) : null;
+	if (cachedEntry) {
+		return { ...cachedEntry.value, query, cached: true, cacheAgeMs: Date.now() - cachedEntry.storedAt };
 	}
 
 	const skipped = [];
@@ -247,12 +284,26 @@ export async function search(query, options = {}) {
 		}
 	}
 
+	// Second tier: scarce or paid general sources (Tavily, Baidu, DeepSeek), asked only when the first tier comes up
+	// short. With fewer than two usable first-tier general sources (others disabled or cooling down) they join the
+	// first tier instead, so a thin pool is never left on its own.
+	let secondTier = [];
+	if (isDefaultMode) {
+		const isSecond = (p) => !VERTICAL_PROVIDERS.has(p) && isFallbackProvider(p, config);
+		const firstGeneral = activeProviders.filter((p) => !VERTICAL_PROVIDERS.has(p) && !isSecond(p));
+		if (firstGeneral.length >= 2) {
+			secondTier = activeProviders.filter(isSecond);
+			activeProviders = activeProviders.filter((p) => !isSecond(p));
+		}
+	}
+
 	const budget = { ...SEARCH_BUDGET, ...(options.budget || {}) };
 	const verticalHedgeMs = options.budget?.verticalHedgeMs ?? VERTICAL_HEDGE_MS;
 	const tStart = Date.now();
 	const deadline = tStart + budget.hardTimeoutMs;
 	const remainingBudget = () => Math.max(MIN_FALLBACK_BUDGET_MS, deadline - Date.now());
 	const timings = [];
+	const usage = [];
 
 	const runForPool = (pool, { signal: extraSignal, hardTimeoutMs } = {}) => {
 		let perSource = pool.length === 1
@@ -283,6 +334,7 @@ export async function search(query, options = {}) {
 					signal: poolSignal ? AbortSignal.any([signal, poolSignal]) : signal,
 				});
 				recordProviderSuccess(name);
+				usage.push({ provider: name, keyId: providerKeyId(name, config), usd: res?.costUsd });
 				return res;
 			} catch (err) {
 				if (options.signal?.aborted) {
@@ -346,6 +398,7 @@ export async function search(query, options = {}) {
 
 	let fulfilled = [];
 	let errors = [];
+	let verticalServed = false;
 
 	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:github.com -> github), hedged:
 	// a fast vertical failure falls back at once; a slow vertical starts the general pool in parallel after
@@ -374,6 +427,7 @@ export async function search(query, options = {}) {
 			if (hasHits(early.res)) {
 				fulfilled = early.res.fulfilled;
 				errors = early.res.errors;
+				verticalServed = true;
 			} else {
 				const gRes = await startGeneral();
 				fulfilled = gRes.fulfilled;
@@ -390,6 +444,7 @@ export async function search(query, options = {}) {
 				await general;
 				fulfilled = first.res.fulfilled;
 				errors = first.res.errors;
+				verticalServed = true;
 			} else if (first.kind === "vertical") {
 				const gRes = await general;
 				fulfilled = gRes.fulfilled;
@@ -401,8 +456,9 @@ export async function search(query, options = {}) {
 				errors = [`${vName}: slower than the general pool, not used`, ...first.res.errors];
 			} else {
 				const vRes = await vertical;
-				fulfilled = hasHits(vRes) ? vRes.fulfilled : first.res.fulfilled;
-				errors = [...(hasHits(vRes) ? [] : fellBack(vRes)), ...first.res.errors];
+				verticalServed = hasHits(vRes);
+				fulfilled = verticalServed ? vRes.fulfilled : first.res.fulfilled;
+				errors = [...(verticalServed ? [] : fellBack(vRes)), ...first.res.errors];
 			}
 		}
 	} else {
@@ -410,24 +466,6 @@ export async function search(query, options = {}) {
 		fulfilled = res.fulfilled;
 		errors = res.errors;
 	}
-
-	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
-	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg") && !isProviderDisabled("ddg", config)) {
-		const fallback = await runForPool(["ddg"]);
-		fulfilled = fallback.fulfilled;
-		errors = [...errors, ...fallback.errors];
-	}
-
-	if (fulfilled.length === 0) {
-		const extra = skipped.length ? ` | skipped: ${skipped.join("; ")}` : "";
-		throw new Error(`All search providers failed: ${errors.join(" | ")}${extra}`);
-	}
-
-	// Every exit path (single-source fast path included) goes through the same cleanup.
-	const cleanedFulfilled = fulfilled.map((sr) => ({
-		...sr,
-		hits: postprocessHits(sr.hits, postprocessOpts),
-	}));
 
 	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
 	const maxPerHost = singleDomainScoped ? 0 : 2;
@@ -439,13 +477,45 @@ export async function search(query, options = {}) {
 		pathFilters: parsedQuery.pathFilters,
 		query: parsedQuery.rawQuery,
 	};
-	// Always route through mergeMultiHits so mirror folding (Discourse ?tl= / floor links), title-fingerprint dedup,
-	// http->https upgrades, and post-rank host capping apply identically even when only 1 source survives.
-	const ranked = mergeMultiHits(cleanedFulfilled, Number.POSITIVE_INFINITY, {
-		maxPerHost,
-		rank,
-		preferChinese: CJK_RE.test(parsedQuery.rawQuery),
-	});
+	// Every exit path (single-source fast path included) goes through the same cleanup, and always through
+	// mergeMultiHits so mirror folding (Discourse ?tl= / floor links), title-fingerprint dedup, http->https upgrades,
+	// and post-rank host capping apply identically even when only 1 source survives.
+	const rankFulfilled = (list) =>
+		mergeMultiHits(
+			list.map((sr) => ({ ...sr, hits: postprocessHits(sr.hits, postprocessOpts) })),
+			Number.POSITIVE_INFINITY,
+			{ maxPerHost, rank, preferChinese: CJK_RE.test(parsedQuery.rawQuery) },
+		);
+
+	// First tier came up short (fewer than min(num, 5) distinct hits, or fewer than 2 sources with hits): ask the
+	// second tier with whatever budget is left. Replayed on a week of real searches this fires on ~1/4 of queries and
+	// keeps ~95% of the top-5 that querying every source would give.
+	if (secondTier.length && !verticalServed) {
+		const sourcesWithHits = fulfilled.filter((r) => postprocessHits(r?.hits, postprocessOpts).length > 0).length;
+		const distinctHits = sourcesWithHits
+			? applyRecencyCutoff(rankFulfilled(fulfilled), recency, num).filter((h) => !h.recencyBackfilled).length
+			: 0;
+		if (distinctHits < Math.min(num, 5) || sourcesWithHits < 2) {
+			const res = await runForPool(secondTier, { hardTimeoutMs: remainingBudget() });
+			fulfilled = [...fulfilled, ...res.fulfilled];
+			errors = [...errors, ...res.errors];
+		}
+	}
+
+	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
+	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg") && !isProviderDisabled("ddg", config)) {
+		const fallback = await runForPool(["ddg"]);
+		fulfilled = fallback.fulfilled;
+		errors = [...errors, ...fallback.errors];
+	}
+
+	recordUsage(usage);
+	if (fulfilled.length === 0) {
+		const extra = skipped.length ? ` | skipped: ${skipped.join("; ")}` : "";
+		throw new Error(`All search providers failed: ${errors.join(" | ")}${extra}`);
+	}
+
+	const ranked = rankFulfilled(fulfilled);
 	const hits = applyRecencyCutoff(ranked, recency, num)
 		.slice(0, num)
 		// A loading / bot-check placeholder carries no information; the ranker already pushed such hits down.
@@ -453,7 +523,7 @@ export async function search(query, options = {}) {
 	const backfilled = hits.filter((h) => h.recencyBackfilled).length;
 	if (backfilled) notes.push(`${backfilled} older result${backfilled > 1 ? "s" : ""} backfilled (not enough within --recency ${recency})`);
 
-	return {
+	const result = {
 		query,
 		providers: fulfilled.map((r) => r.provider),
 		errors,
@@ -463,6 +533,9 @@ export async function search(query, options = {}) {
 		...(notes.length ? { notes } : {}),
 		...(excludeDomains?.length ? { excludeDomains } : {}),
 	};
+	// Only complete answers are reused: a source that errored (429, 5xx) might answer on the next try.
+	if (searchStore && hits.length && !timings.some((t) => t.status === "error")) searchStore.set(cacheKey, result);
+	return { ...result, cached: false };
 }
 
 const BINARY_CONTENT_TYPE_RE =
@@ -694,6 +767,7 @@ async function runFetchStep(step, href, args) {
 	if (REMOTE_READER_STEPS.has(step) && looksLikeChallengePage(res?.title, res?.content)) {
 		throw new Error("returned a bot-check / challenge page instead of the content");
 	}
+	if (REMOTE_READER_STEPS.has(step)) recordUsage([{ provider: step, keyId: providerKeyId(step, args.config) }]);
 	return res;
 }
 
@@ -1068,6 +1142,7 @@ export { formatPageFooter, sliceContent } from "./content.mjs";
 export { clampText } from "./http.mjs";
 export { extractByObjective } from "./objective.mjs";
 export { readJsonFile, updateJsonFile, writeJsonFileAtomic } from "./state-file.mjs";
+export { getQuotaReport } from "./usage.mjs";
 export {
 	AGENT_TOOLS,
 	FETCH_CONTENT_TOOL,

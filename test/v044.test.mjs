@@ -217,7 +217,7 @@ test("breaker: a cooling exclusive vertical is skipped and reported", async () =
 	health.recordProviderFailure("v2ex", new Error("HTTP 503"));
 	const f = installFetch([[/sov2ex\.com/, () => V2EX_HITS()], [/api\.keenable\.ai/, () => KEENABLE_HITS()]]);
 	try {
-		const res = await core.search("site:v2ex.com 某个问题", { config: BASE_CONFIG, budget: FAST_BUDGET });
+		const res = await core.search("site:v2ex.com 某个问题", { config: BASE_CONFIG, budget: FAST_BUDGET, noCache: true });
 		assert.ok(!f.calls.some((c) => /sov2ex/.test(c.url)));
 		assert.ok(res.skipped?.some((s) => /^v2ex \(cooling down/.test(s)));
 		assert.equal(res.hits[0].title, "general hit");

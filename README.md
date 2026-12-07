@@ -92,6 +92,7 @@ oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
 
 # Inspect active providers, quotas, env vars, and check/apply updates
 oms providers
+oms quota            # each key's usage this period and the day it runs out
 oms help config
 oms update --check
 ```
@@ -175,6 +176,8 @@ Run `oms providers` or `oms help config` for live status, exact env vars, config
 | **Zero-Key Fetch Cascade** | `local`, `keenable`, `parallel`, `anysearch`, `jina` | Clean Markdown extraction + GBK/GB18030 decoding + anti-bot fallback |
 | **Optional Free-Tier BYOK** | `anysearch` (1k/day), `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Optional free keys lift anonymous caps and boost recall |
 | **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_ENDPOINT`; `deepseek` (paid ¥5/1k) stays opt-in only |
+
+Sources with a small monthly quota or a per-call price (`tavily`, `baidu`, `deepseek`) are a **second tier**: they are asked only when the other sources return fewer than 5 results or fewer than 2 of them answer (about 1 in 4 searches, roughly 2 s extra). With fewer than two other usable sources they run with the first tier. Set `"fallbackProviders": []` in the config file to always ask them, or list the ids you want held back. An identical search within 5 minutes is answered from a local cache (`--no-cache` / `noCache: true` to search again).
 
 ---
 

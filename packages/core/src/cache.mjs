@@ -233,3 +233,16 @@ export function getPageStore() {
 export function setPageStore(store) {
 	pageStore = store;
 }
+
+/** Recent search results: an agent re-asking the same query within minutes gets the same answer without a refetch. */
+export const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+let searchStore = null;
+export function getSearchStore() {
+	if (!searchStore) searchStore = createStore({ namespace: "searches", ttlMs: SEARCH_CACHE_TTL_MS });
+	return searchStore;
+}
+
+/** Testing hook: swap the default search store. */
+export function setSearchStore(store) {
+	searchStore = store;
+}

@@ -186,7 +186,12 @@ async function searchExaRest(query, opts) {
 		throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
 	}
 	const hits = filterExaByDomains(parseExaTextPayload(body), domains).slice(0, num);
-	return { provider: "exa", hits };
+	let costUsd;
+	try {
+		costUsd = Number(JSON.parse(body)?.costDollars?.total);
+	} catch {}
+	// Exa bills in dollars, not requests: the usage ledger adds this to the key's monthly credit spend.
+	return { provider: "exa", hits, ...(Number.isFinite(costUsd) ? { costUsd } : {}) };
 }
 
 export async function searchExa(rawQuery, opts) {

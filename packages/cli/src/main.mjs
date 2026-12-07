@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FETCH_SPEC, parseArgs, PROVIDERS_SPEC, SEARCH_SPEC, UPDATE_SPEC } from "./cli-args.mjs";
+import { FETCH_SPEC, parseArgs, PROVIDERS_SPEC, QUOTA_SPEC, SEARCH_SPEC, UPDATE_SPEC } from "./cli-args.mjs";
 import core from "./core.mjs";
 import {
 	compareVersions,
@@ -24,6 +24,7 @@ const {
 	formatPageFooter,
 	getConfigPath,
 	getProviderStatuses,
+	getQuotaReport,
 	loadConfig,
 	PROVIDER_CATALOG,
 	resolveProviderList,
@@ -56,6 +57,7 @@ Commands:
   search <query...>              multi-source search, consensus first            (alias: s)
   fetch <url>                    clean Markdown with honest pagination            (alias: f)
   providers [disable|enable id]  sources, quotas, disable out-of-credit ones      (alias: status)
+  quota [--offline]              usage of each key vs its free tier, run-out date
   update [--check]               check for / install a newer version
   help config                    environment variables, config file, optional keys
 
@@ -80,6 +82,7 @@ function printSearchHelp() {
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
   -r, --recency <window>   day | week | month | year (dated results in the window rank first)
   --max-snippet <chars>    Snippet length (default 600)
+  --no-cache               Search again now instead of reusing the same query's results from the last 5 min
   --json                   Machine-readable output
   -p, --provider <spec>    auto (default) | free | dual | comma list, e.g. keenable,exa,hn,github
                            (see \`${NAME} providers\`; paid ones such as deepseek only when named or authorized)
@@ -133,6 +136,16 @@ run \`${NAME} providers disable <id>\` proactively and tell the user to run
 Configure keys: ${NAME} help config`);
 }
 
+function printQuotaHelp() {
+	console.log(`${NAME} quota [--offline] [--json]
+
+Usage of each configured key in its free-tier period (UTC day or calendar month), the average per day,
+and the day the quota runs out at that rate ("collecting" until 2 days of history exist).
+Counts come from a local ledger of successful calls on this machine; providers that report usage
+themselves (tavily, keenable, deepseek balance, GitHub rate limit) are also asked unless --offline,
+and their numbers win for the run-out date.`);
+}
+
 function printUpdateHelp() {
 	console.log(`${NAME} update [--check] [--force]
 
@@ -165,12 +178,13 @@ function printConfigHelp() {
 		``,
 		`Behavior:`,
 		`  OMS_GITHUB_USE_GH_CLI=1   reuse \`gh auth token\` (config: githubUseGhCli). Default OFF: gh credentials are never read.`,
-		`  OMS_NO_CACHE=1            disable the 10-minute page cache (reads and writes)`,
+		`  OMS_NO_CACHE=1            disable the 10-minute page cache and the 5-minute search cache (reads and writes)`,
 		`  OMS_ALLOW_PRIVATE_NETWORK=1  let the MCP server fetch localhost/LAN/metadata URLs (refused by default; the CLI always may)`,
 		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
 		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
 		`  config "rank": { "demoteHosts": [...], "preferHosts": [...] }   tune search ranking by host`,
 		`  config "disabledProviders": ["keenable", ...]   skip disabled sources in auto search/fetch (manage via \`${NAME} providers disable|enable <id>\`)`,
+		`  config "fallbackProviders": ["tavily", ...]   second tier, asked only when the others return < 5 results or < 2 answer (default tavily, baidu, deepseek; [] = always ask)`,
 		`  SEARXNG_TOKEN, SEARXNG_BASIC_USERNAME/PASSWORD   auth for a self-hosted SearXNG endpoint`,
 		`  HTTPS_PROXY / HTTP_PROXY  honored automatically (Node ≥ 22.16)`,
 		`  Legacy FREE_WEB_* variables and ~/.config/free-web/config.json are still read (OMS_* wins).`,
@@ -194,6 +208,7 @@ const HELP_BY_TOPIC = {
 	f: printFetchHelp,
 	providers: printProvidersHelp,
 	status: printProvidersHelp,
+	quota: printQuotaHelp,
 	update: printUpdateHelp,
 	config: printConfigHelp,
 	env: printConfigHelp,
@@ -205,11 +220,19 @@ function usageError(message) {
 	throw new UsageError(message);
 }
 
+function formatAge(ms) {
+	const seconds = Math.max(0, Math.round(ms / 1000));
+	return seconds < 60 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
+}
+
 function formatSearchMarkdown(result, maxSnippet) {
 	const providerLabel = result.providers.join("+");
 	const lines = [`# Search (${providerLabel}): ${result.query}`, ""];
 	if (result.excludeDomains?.length) {
 		lines.splice(1, 0, `Excluded: ${result.excludeDomains.join(", ")}`);
+	}
+	if (result.cached) {
+		lines.splice(1, 0, `Cached: ${formatAge(result.cacheAgeMs)} ago (--no-cache for fresh results)`);
 	}
 	if (!result.hits.length) {
 		lines.push("(no results)");
@@ -281,6 +304,7 @@ async function cmdSearch(argv) {
 			excludeDomains: splitList(flags["--exclude-domain"]),
 			recency,
 			maxSnippet,
+			noCache: Boolean(flags["--no-cache"]),
 		});
 	} catch (err) {
 		if (err?.code === "OMS_EMPTY_QUERY") usageError(err.message);
@@ -388,15 +412,21 @@ function cmdProviders(argv) {
 	}
 
 	console.log(`${NAME} providers (config: ${getConfigPath()})\n`);
-	console.log("Provider   Status                   Default  Capabilities   Env Var");
-	console.log("---------  -----------------------  -------  -------------  ----------------");
+	console.log("Provider   Status                   Default    Capabilities   Env Var");
+	console.log("---------  -----------------------  ---------  -------------  ----------------");
 	for (const r of rows) {
 		const caps = [r.supportsSearch ? "search" : null, r.supportsFetch ? "fetch" : null]
 			.filter(Boolean)
 			.join("+");
+		let pool = "no";
+		if (r.inDefaultPool) pool = r.tier === "fallback" ? "2nd tier" : "yes";
 		console.log(
-			`${r.id.padEnd(9)}  ${r.status.padEnd(23)}  ${(r.inDefaultPool ? "yes" : "no").padEnd(7)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
+			`${r.id.padEnd(9)}  ${r.status.padEnd(23)}  ${pool.padEnd(9)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
 		);
+	}
+	if (rows.some((r) => r.inDefaultPool && r.tier === "fallback")) {
+		console.log("\n2nd tier: asked only when the other sources return fewer than 5 results or fewer than 2 answer");
+		console.log("  (scarce or paid quota). Change the list with `fallbackProviders` in the config file ([] = always ask).");
 	}
 
 	const disabledRows = rows.filter((r) => r.disabled);
@@ -434,6 +464,49 @@ function cmdProviders(argv) {
 		);
 	}
 	console.log(`\nAll env vars and config keys: ${NAME} help config`);
+}
+
+function formatAmount(value, unit) {
+	if (value === null || value === undefined) return "-";
+	return unit === "usd" ? `$${Number(value).toFixed(2)}` : String(Math.round(value * 10) / 10);
+}
+
+async function cmdQuota(argv) {
+	const parsed = parseArgs(argv, QUOTA_SPEC);
+	if (parsed.error) usageError(parsed.error);
+	if (parsed.help) {
+		printQuotaHelp();
+		return;
+	}
+	if (parsed.pos.length) usageError(`Unexpected argument: ${parsed.pos[0]} (quota takes only --offline / --json)`);
+	const rows = await getQuotaReport(loadConfig(), { offline: Boolean(parsed.flags["--offline"]) });
+	if (parsed.flags["--json"]) {
+		console.log(JSON.stringify({ providers: rows }, null, 2));
+		return;
+	}
+	if (!rows.length) {
+		console.log("No usage recorded yet and no keys with a free-tier quota configured.");
+		return;
+	}
+	console.log("Provider   Key       Period  Used      Limit     Per day   Runs out     Provider says");
+	console.log("---------  --------  ------  --------  --------  --------  -----------  ------------------------------");
+	for (const r of rows) {
+		let said = r.live?.text || "";
+		if (r.live?.error) said = `error: ${r.live.error}`;
+		console.log(
+			[
+				r.provider.padEnd(9),
+				r.keyId.padEnd(8),
+				(r.period || "-").padEnd(6),
+				formatAmount(r.used, r.unit).padEnd(8),
+				formatAmount(r.limit, r.unit).padEnd(8),
+				formatAmount(r.perDay, r.unit).padEnd(8),
+				(r.runsOut || "-").padEnd(11),
+				said,
+			].join("  ").trimEnd(),
+		);
+	}
+	console.log(`\nUsed / per day: successful calls from this machine (cache hits excluded); "Provider says" is the provider's own count.`);
 }
 
 /**
@@ -509,6 +582,8 @@ export async function main(argv, { scriptPath } = {}) {
 			await cmdFetch(rest);
 		} else if (cmd === "providers" || cmd === "status") {
 			cmdProviders(rest);
+		} else if (cmd === "quota") {
+			await cmdQuota(rest);
 		} else if (cmd === "update" || cmd === "upgrade") {
 			await cmdUpdate(rest);
 			return; // no extra "new version" hint after an explicit update

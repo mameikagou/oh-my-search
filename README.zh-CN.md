@@ -92,6 +92,7 @@ oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
 
 # 查看全部数据源状态、额度、环境变量，或检查/一键更新
 oms providers
+oms quota          # 每个 Key 本周期用量和预计用完日期
 oms help config
 oms update --check
 ```
@@ -175,6 +176,8 @@ MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSR
 | **免 Key 网页抓取链** | `local`、`keenable`、`parallel`、`anysearch`、`jina` | 干净 Markdown 提取 + GBK/GB18030 解码 + 反爬兜底 |
 | **可选免费额度 BYOK** | `anysearch`（1千次/天）、`exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 可选配免费 Key，解除匿名限流并显著提升召回与稳定性 |
 | **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_ENDPOINT`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
+
+月额度小或按次付费的源（`tavily`、`baidu`、`deepseek`）归为**第二层**：只在其他源合计不到 5 条结果、或不到 2 个源有结果时才调用（约四分之一的搜索，多等约 2 秒）；其他可用源不足 2 个时直接并入第一层。配置文件写 `"fallbackProviders": []` 可让它们每次都参与，也可以自己列出要放到第二层的 id。同一搜索 5 分钟内重复时直接用本地缓存（`--no-cache` / `noCache: true` 重新搜）。
 
 ---
 

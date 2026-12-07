@@ -71,6 +71,10 @@ export const WEB_SEARCH_TOOL = {
 				type: "boolean",
 				description: "If true, also fetch clean content for up to 3 top unique URLs.",
 			},
+			noCache: {
+				type: "boolean",
+				description: "Search again now instead of reusing the same query's results from the last 5 minutes.",
+			},
 		},
 	},
 };
@@ -206,6 +210,11 @@ export function formatDateTag(h, now = Date.now()) {
 
 export function formatSearchResultForTool(res) {
 	const lines = [`## Search (${res.providers.join("+")}): ${res.query}`];
+	if (res.cached) {
+		const secs = Math.max(0, Math.round((res.cacheAgeMs || 0) / 1000));
+		const age = secs < 60 ? `${secs}s` : `${Math.round(secs / 60)} min`;
+		lines.push(`_Cached: same query ${age} ago (noCache: true for fresh results)_`);
+	}
 	if (res.excludeDomains?.length) lines.push(`_Excluded: ${res.excludeDomains.join(", ")}_`);
 	if (res.errors?.length) lines.push(`_Partial fallback: ${res.errors.join(" | ")}_`);
 	if (res.skipped?.length) lines.push(`_Skipped: ${res.skipped.join("; ")}_`);
@@ -274,6 +283,7 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 				domains: domains.length ? domains : undefined,
 				excludeDomains: excludeDomains.length ? excludeDomains : undefined,
 				recency,
+				noCache: params.noCache === true,
 				signal,
 			}),
 		),

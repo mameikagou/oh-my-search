@@ -136,20 +136,25 @@ export function loadConfig() {
 	if (rank.preferHosts !== undefined && !Array.isArray(rank.preferHosts)) {
 		warnConfigOnce(`ignoring rank.preferHosts in ${configPath}: expected an array`);
 	}
-	if (fileCfg.disabledProviders !== undefined && !Array.isArray(fileCfg.disabledProviders)) {
-		warnConfigOnce(`ignoring disabledProviders in ${configPath}: expected an array`);
-	}
-	const disabledProviders = [];
-	if (Array.isArray(fileCfg.disabledProviders)) {
-		for (const item of fileCfg.disabledProviders) {
+	const parseProviderList = (cfgKey) => {
+		const value = fileCfg[cfgKey];
+		if (value === undefined) return null;
+		if (!Array.isArray(value)) {
+			warnConfigOnce(`ignoring ${cfgKey} in ${configPath}: expected an array`);
+			return null;
+		}
+		const ids = [];
+		for (const item of value) {
 			const id = resolveCanonicalProviderId(item);
 			if (!id) {
-				warnConfigOnce(`ignoring unknown provider "${item}" in disabledProviders (${configPath})`);
+				warnConfigOnce(`ignoring unknown provider "${item}" in ${cfgKey} (${configPath})`);
 				continue;
 			}
-			if (!disabledProviders.includes(id)) disabledProviders.push(id);
+			if (!ids.includes(id)) ids.push(id);
 		}
-	}
+		return ids;
+	};
+	const disabledProviders = parseProviderList("disabledProviders") || [];
 
 	return {
 		keys: {
@@ -184,9 +189,15 @@ export function loadConfig() {
 			preferHosts: normalizeHostList(rank.preferHosts),
 		},
 		disabledProviders,
+		// null = catalog default (`tier: "fallback"` entries); an array replaces it ([] = everyone in the first tier).
+		fallbackProviders: parseProviderList("fallbackProviders"),
 	};
 }
 
+/**
+ * `quota`: numeric free-tier limit with a key (`oms quota` compares usage against it).
+ * `tier: "fallback"`: scarce (< 2k/mo) or paid source; `auto` asks it only when the first tier comes up short.
+ */
 export const PROVIDER_CATALOG = [
 	{
 		id: "keenable",
@@ -211,6 +222,7 @@ export const PROVIDER_CATALOG = [
 		envVar: "PARALLEL_API_KEY",
 		configKey: "parallelApiKey",
 		freeQuota: "5,000 req/mo free (lifts anonymous 429)",
+		quota: { limit: 5000, period: "month", unit: "req" },
 		signupUrl: "https://platform.parallel.ai/",
 		note: "Keyless MCP (mcp.parallel.ai + search.parallel.ai fallback); optional PARALLEL_API_KEY switches to native REST API",
 	},
@@ -224,6 +236,7 @@ export const PROVIDER_CATALOG = [
 		envVar: "EXA_API_KEY",
 		configKey: "exaApiKey",
 		freeQuota: "$10/mo free credits (switches to REST API & avoids anonymous 429)",
+		quota: { limit: 10, period: "month", unit: "usd" },
 		signupUrl: "https://dashboard.exa.ai/api-keys",
 		note: "Keyless MCP web_search_exa with 429 cooldown; optional EXA_API_KEY uses native REST /search",
 	},
@@ -237,6 +250,7 @@ export const PROVIDER_CATALOG = [
 		envVar: "ANYSEARCH_API_KEY",
 		configKey: "anysearchApiKey",
 		freeQuota: "1,000 req/day free (resets 00:00 UTC; lifts anonymous IP cap)",
+		quota: { limit: 1000, period: "day", unit: "req" },
 		signupUrl: "https://www.anysearch.com/console/api-keys",
 		note: "Keyless REST /v1/search & /v1/extract with 402/429 cooldown; optional free ANYSEARCH_API_KEY gives 1,000 req/day",
 	},
@@ -354,6 +368,8 @@ export const PROVIDER_CATALOG = [
 		envVar: "TAVILY_API_KEY",
 		configKey: "tavilyApiKey",
 		freeQuota: "1,000 credits/mo free",
+		quota: { limit: 1000, period: "month", unit: "req" },
+		tier: "fallback",
 		signupUrl: "https://app.tavily.com/home",
 		note: "OFF by default. Auto-enabled when TAVILY_API_KEY is set (1,000 credits/mo free tier)",
 	},
@@ -367,6 +383,8 @@ export const PROVIDER_CATALOG = [
 		envVar: "BAIDU_API_KEY",
 		configKey: "baiduApiKey",
 		freeQuota: "1,500 req/mo free (Qianfan v2)",
+		quota: { limit: 1500, period: "month", unit: "req" },
+		tier: "fallback",
 		signupUrl: "https://console.bce.baidu.com/iam/#/iam/apikey/list",
 		note: "OFF by default. Auto-enabled when BAIDU_API_KEY is set (Baidu Qianfan v2, 1,500 req/mo free)",
 	},
@@ -381,6 +399,7 @@ export const PROVIDER_CATALOG = [
 		envVar: "OMS_DEEPSEEK_API_KEY",
 		configKey: "deepseekApiKey",
 		freeQuota: "paid: ¥5 / 1k successful requests (no free tier; shares the DeepSeek chat balance)",
+		tier: "fallback",
 		signupUrl: "https://platform.deepseek.com/api_keys",
 		note: "PAID. Joins auto only with OMS_DEEPSEEK_API_KEY / deepseekApiKey; a generic DEEPSEEK_API_KEY is used only with an explicit --provider deepseek",
 	},
@@ -414,6 +433,12 @@ export function resolveCanonicalProviderId(raw) {
 
 export function isProviderDisabled(id, config) {
 	return Boolean(config?.disabledProviders?.includes(id));
+}
+
+/** Second-tier search source: scarce or paid, queried only when the first tier comes up short. */
+export function isFallbackProvider(id, config) {
+	if (Array.isArray(config?.fallbackProviders)) return config.fallbackProviders.includes(id);
+	return PROVIDER_CATALOG.find((p) => p.id === id)?.tier === "fallback";
 }
 
 /**
@@ -541,11 +566,13 @@ export function getProviderStatuses(config = loadConfig(), { getCooldown, now = 
 			disabled,
 			...(cd ? { cooldown: { until: cd.until, reason: cd.reason, kind: cd.kind || "transient" } } : {}),
 			inDefaultPool,
+			...(inDefaultPool ? { tier: isFallbackProvider(p.id, config) ? "fallback" : "primary" } : {}),
 			supportsSearch: p.supportsSearch,
 			supportsFetch: p.supportsFetch,
 			envVar: p.envVar,
 			configKey: p.configKey,
 			freeQuota: p.freeQuota,
+			quota: p.quota,
 			paid: Boolean(p.paid),
 			signupUrl: p.signupUrl,
 			note: p.note,
