@@ -157,7 +157,7 @@ async function searchExaRest(query, opts) {
 	const payload = {
 		query,
 		numResults: num,
-		type: "auto",
+		type: "lite",
 		contents: {
 			highlights: { maxCharacters: Math.max(400, maxSnippet) },
 		},

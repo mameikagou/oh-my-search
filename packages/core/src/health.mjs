@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { formatCooldownLeft, getCacheDir } from "./config.mjs";
+import { formatCooldownLeft, getCacheDir, KEY_OPTIONAL_PROVIDERS } from "./config.mjs";
 import { readJsonFile, updateJsonFile } from "./state-file.mjs";
 
 export { formatCooldownLeft };
@@ -18,7 +18,7 @@ export { formatCooldownLeft };
  *   open the breaker for HEALTH_COOLDOWN_MS (5m).
  * - Repeated no-response cuts (soft-timeout or hedge-cut after >= softTotalMs) count as cuts: CUTS_TO_TRIP (3)
  *   consecutive cuts within STRIKE_WINDOW_MS open the breaker for HEALTH_COOLDOWN_MS with reason "no response (cut)".
- * - Query problems (HTTP 400/404/422), caller aborts and fast hedge-cuts never count. Any success clears the record.
+ * - Query problems (HTTP 400/404/422), caller aborts and fast hedge-cuts never count. Any success clears transient strikes and cuts.
  */
 export const HEALTH_COOLDOWN_MS = 5 * 60_000;
 export const QUOTA_COOLDOWN_MS = 6 * 60 * 60_000;
@@ -78,11 +78,19 @@ export function classifyProviderFailure(err) {
 
 export function recordProviderSuccess(name, now = Date.now()) {
 	updateJsonFile(stateFile(), (state) => {
+		const prev = state[name];
+		if (!prev || (prev.kind === "quota" && typeof prev.until === "number" && prev.until > now)) return null;
+		delete state[name];
+		return state;
+	});
+}
+
+export function clearProviderHealth(name) {
+	updateJsonFile(stateFile(), (state) => {
 		if (!state[name]) return null;
 		delete state[name];
 		return state;
 	});
-	void now;
 }
 
 /** Records a provider-side failure; returns true when this call opened the breaker. */
@@ -112,9 +120,7 @@ export function recordProviderFailure(name, err, now = Date.now(), keyId) {
 			state[name] = next;
 			return state;
 		}
-		// Keep an active quota cooldown intact for the same key; never carry a stale/rotated key's
-		// quota `until` into a new transient entry.
-		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now && (!keyId || prev0.keyId === keyId)) {
+		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now) {
 			return null;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;
@@ -142,7 +148,7 @@ export function recordProviderCut(name, now = Date.now(), keyId) {
 	let tripped = false;
 	updateJsonFile(stateFile(), (state) => {
 		const prev0 = state[name] || {};
-		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now && keyId && prev0.keyId === keyId) {
+		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now) {
 			return null;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;
@@ -186,5 +192,8 @@ export function describeCooldown(name, cd, now = Date.now()) {
 export function formatQuotaDisableHint(name, detail) {
 	const hrs = Math.max(1, Math.round((detail?.cooldownMs || QUOTA_COOLDOWN_MS) / 3_600_000));
 	const reason = detail?.reason || "quota exhausted";
+	if (KEY_OPTIONAL_PROVIDERS.has(name)) {
+		return `${name}: ${reason}; falling back to keyless for ${hrs}h (rotate the key or run \`oms providers enable ${name}\` to restore early)`;
+	}
 	return `${name}: ${reason}, skipped for ${hrs}h; to stop retrying: oms providers disable ${name}`;
 }

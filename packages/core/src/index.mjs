@@ -4,6 +4,7 @@ import {
 	getProviderStatuses as configGetProviderStatuses,
 	isFallbackProvider,
 	isProviderDisabled,
+	KEY_OPTIONAL_PROVIDERS,
 	loadConfig,
 	PROVIDER_CATALOG,
 	resolveCanonicalProviderId,
@@ -15,6 +16,7 @@ import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looks
 import { assertHttpUrl, assertPublicUrl, fetchText, isHttpUrl, normalizeRecency, redactUrlCredentials, USER_AGENT } from "./http.mjs";
 import {
 	classifyProviderFailureDetail,
+	clearProviderHealth,
 	describeCooldown,
 	formatQuotaDisableHint,
 	providerCooldown,
@@ -169,8 +171,19 @@ function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recenc
 	]);
 }
 
+function stripQuotaCooledKeys(config, nowMs) {
+	let effective = config;
+	for (const id of KEY_OPTIONAL_PROVIDERS) {
+		if (!config.keys?.[id] || providerCooldown(id, nowMs, providerKeyId(id, config))?.kind !== "quota") continue;
+		if (effective === config) effective = { ...config, keys: { ...config.keys } };
+		effective.keys[id] = "";
+	}
+	return effective;
+}
+
 export async function search(query, options = {}) {
-	const config = options.config || loadConfig();
+	const nowMs = Date.now();
+	const config = stripQuotaCooledKeys(options.config || loadConfig(), nowMs);
 	const rawProvider = String(options.provider || "auto").trim().toLowerCase();
 	const providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
@@ -241,7 +254,6 @@ export async function search(query, options = {}) {
 	}
 
 	// Circuit breaker for providers that are out of credits (402/401) or keep failing server-side (5xx / network).
-	const nowMs = Date.now();
 	const cooldownFor = (p) => providerCooldown(p, nowMs, providerKeyId(p, config));
 	if (activeProviders.length > 1) {
 		const healthy = activeProviders.filter((p) => {
@@ -831,7 +843,8 @@ function toDocument(res) {
  *           cached, cacheAgeMs?, upstreamTruncated, upstreamTotalChars?, extraction, objectiveApplied?, fallbacks, ... }
  */
 export async function fetchPage(url, options = {}) {
-	const config = options.config || loadConfig();
+	const nowMs = Date.now();
+	const config = stripQuotaCooledKeys(options.config || loadConfig(), nowMs);
 	const maxChars = Math.max(500, Math.min(40000, Number(options.maxChars) || 12000));
 	const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
 	const objective = options.objective ? String(options.objective).trim() || undefined : undefined;
@@ -859,7 +872,6 @@ export async function fetchPage(url, options = {}) {
 	// because the on-disk cache is shared with the CLI, which may legitimately read intranet pages.
 	const allowPrivateNetwork = options.allowPrivateNetwork !== false;
 	if (!allowPrivateNetwork) await assertPublicUrl(href);
-	const nowMs = Date.now();
 	const githubRoute = parseGithubUrl(href);
 	const chain = resolveFetchChain(mode, href, {
 		objective: offset === 0 ? objective : undefined,
@@ -1122,7 +1134,7 @@ export function getProviderStatuses(config = loadConfig(), opts = {}) {
 export function updateDisabledProviders(action, rawIds, opts = {}) {
 	const res = configUpdateDisabledProviders(action, rawIds, opts);
 	if (action === "enable") {
-		for (const id of res.ids) recordProviderSuccess(id);
+		for (const id of res.ids) clearProviderHealth(id);
 	}
 	return res;
 }

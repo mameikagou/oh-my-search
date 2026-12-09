@@ -437,16 +437,16 @@ test("health: 402 trips 6h cooldown on first hit, 401 trips 24h, 403 does not tr
 	});
 });
 
-test("search 402 emits in-band disable hint in notes and skips provider on next call", async () => {
+test("search 402 emits in-band disable hint in notes and skips key-only provider on next call", async () => {
 	await withIsolatedEnv(async () => {
-		let keenableCalls = 0;
+		let tavilyCalls = 0;
 		const mock = installFetch([
-			[/api\.keenable\.ai/, () => {
-				keenableCalls++;
+			[/api\.tavily\.com\/search/, () => {
+				tavilyCalls++;
 				return jsonResp({ error: "Insufficient credits" }, 402);
 			}],
-			[/api\.tavily\.com\/search/, () => jsonResp({
-				results: [{ title: "ok", url: "https://example.com/ok", content: "body" }],
+			[/api\.keenable\.ai/, () => jsonResp({
+				results: [{ title: "ok", url: "https://example.com/ok", snippet: "body" }],
 			})],
 		]);
 		try {
@@ -454,14 +454,15 @@ test("search 402 emits in-band disable hint in notes and skips provider on next 
 				...BASE_CONFIG,
 				keys: { keenable: "kn-test-1", tavily: "tvly-test" },
 				disabledProviders: ["anysearch", "exa", "parallel", "duckduckgo"],
+				fallbackProviders: [],
 			};
 			const r1 = await core.search("test query", { config, count: 3 });
-			assert.equal(keenableCalls, 1);
-			assert.ok(r1.notes?.some((n) => n.includes("keenable") && n.includes("oms providers disable keenable")), `expected disable hint in notes, got: ${JSON.stringify(r1.notes)}`);
+			assert.equal(tavilyCalls, 1);
+			assert.ok(r1.notes?.some((n) => n.includes("tavily") && n.includes("oms providers disable tavily")), `expected disable hint in notes, got: ${JSON.stringify(r1.notes)}`);
 
 			const r2 = await core.search("test query 2", { config, count: 3 });
-			assert.equal(keenableCalls, 1, "cooling provider must not be called again");
-			assert.ok(r2.skipped?.some((s) => String(s).includes("keenable") && String(s).includes("HTTP 402")));
+			assert.equal(tavilyCalls, 1, "cooling key-only provider must not be called again");
+			assert.ok(r2.skipped?.some((s) => String(s).includes("tavily") && String(s).includes("HTTP 402")));
 		} finally {
 			mock.restore();
 		}
@@ -594,31 +595,35 @@ test("providers disable/enable persists safely with 0600, preserves keys, reject
 	});
 });
 
-test("fetchPage 402 trips cooldown with disable hint in warnings and skips reader on next call", async () => {
+test("fetchPage 402 trips cooldown with disable hint in warnings and skips key-only reader on next call", async () => {
 	await withIsolatedEnv(async () => {
-		let keenableCalls = 0;
+		let tavilyCalls = 0;
 		const mock = installFetch([
-			[/api\.keenable\.ai/, () => {
-				keenableCalls++;
+			[/^https:\/\/example\.com\/article/, () => new Response("Forbidden", { status: 403 })],
+			[/api\.tavily\.com\/extract/, () => {
+				tavilyCalls++;
 				return jsonResp({ error: "Insufficient credits" }, 402);
 			}],
-			[/^https:\/\/example\.com\/article$/, () => new Response(`<html><title>Art</title><body><article><p>${"Readable local article paragraph. ".repeat(12)}</p></article></body></html>`, { status: 200, headers: { "content-type": "text/html" } })],
-			[/^https:\/\/example\.com\/article-2$/, () => new Response(`<html><title>Art 2</title><body><article><p>${"Second readable local article paragraph. ".repeat(12)}</p></article></body></html>`, { status: 200, headers: { "content-type": "text/html" } })],
+			[/api\.deepseek\.com\/v1\/tools\/fetch/, () => jsonResp({
+				title: "Art",
+				content: "Readable DeepSeek extracted article paragraph. ".repeat(6),
+			})],
 		]);
 		try {
 			const config = {
 				...BASE_CONFIG,
-				keys: { keenable: "kn-fetch-key" },
-				disabledProviders: ["parallel", "anysearch", "jina"],
+				keys: { tavily: "tvly-fetch-key", deepseek: "ds-fetch-key" },
+				deepseek: { keySource: "explicit" },
+				disabledProviders: ["keenable", "parallel", "anysearch", "jina"],
 			};
-			const p1 = await core.fetchPage("https://example.com/article", { config, objective: "read summary" });
-			assert.equal(keenableCalls, 1);
-			assert.equal(p1.source, "local");
-			assert.ok(p1.warnings?.some((w) => w.includes("keenable") && w.includes("oms providers disable keenable")), `got warnings: ${JSON.stringify(p1.warnings)}`);
+			const p1 = await core.fetchPage("https://example.com/article", { config });
+			assert.equal(tavilyCalls, 1);
+			assert.equal(p1.source, "deepseek");
+			assert.ok(p1.warnings?.some((w) => w.includes("tavily") && w.includes("oms providers disable tavily")), `got warnings: ${JSON.stringify(p1.warnings)}`);
 
-			const p2 = await core.fetchPage("https://example.com/article-2", { config, objective: "read summary" });
-			assert.equal(keenableCalls, 1, "cooling reader must be skipped on next fetch");
-			assert.equal(p2.source, "local");
+			const p2 = await core.fetchPage("https://example.com/article-2", { config });
+			assert.equal(tavilyCalls, 1, "cooling key-only reader must be skipped on next fetch");
+			assert.equal(p2.source, "deepseek");
 		} finally {
 			mock.restore();
 		}

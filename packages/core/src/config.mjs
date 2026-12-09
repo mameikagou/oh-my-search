@@ -418,6 +418,7 @@ export const PROVIDER_CATALOG = [
 	},
 ];
 
+export const KEY_OPTIONAL_PROVIDERS = new Set(["keenable", "parallel", "exa", "anysearch", "jina"]);
 export const ALL_PROVIDER_IDS = PROVIDER_CATALOG.map((p) => p.id);
 
 const PROVIDER_ALIAS_MAP = new Map();
@@ -558,6 +559,9 @@ export function getProviderStatuses(config = loadConfig(), { getCooldown, now = 
 
 		if (cd) {
 			status = formatShortCooldownStatus(cd, now);
+			if (cd.kind === "quota" && hasKey && KEY_OPTIONAL_PROVIDERS.has(p.id)) {
+				status = `${p.defaultGroup === "fetch-only" ? "fetch" : "on"} (keyless · key ${status})`;
+			}
 		}
 
 		return {
