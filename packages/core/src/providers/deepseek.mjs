@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { fetchText, normalizeTimestamp, recencyToIsoDate } from "../http.mjs";
 
 // DeepSeek Search & Fetch tools API (paid: ¥5 / 1,000 successful requests, shared with the chat balance).
 // Never in the default pool unless the user explicitly authorized oh-my-search (OMS_DEEPSEEK_API_KEY / config).
@@ -59,7 +59,7 @@ export function parseDeepseekSearchResponse(parsed, { maxSnippet = 800 } = {}) {
 			title: String(r.title || r.site_name || r.url || "").trim(),
 			url: String(r.url || "").trim(),
 			snippet: String(r.summary || r.snippet || "").trim().slice(0, maxSnippet),
-			publishedAt: normalizeDateTag(r.date),
+			publishedAt: normalizeTimestamp(r.date),
 			sources: ["deepseek"],
 		}))
 		.filter((h) => h.url);

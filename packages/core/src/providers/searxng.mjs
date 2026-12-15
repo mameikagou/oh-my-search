@@ -1,4 +1,4 @@
-import { appendExcludeSites, assertHttpUrl, buildDomainQuery, fetchText, normalizeDateTag } from "../http.mjs";
+import { appendExcludeSites, assertHttpUrl, buildDomainQuery, fetchText, isHourly, normalizeTimestamp } from "../http.mjs";
 
 export function parseSearxngResponse(parsed) {
 	return (parsed?.results || [])
@@ -9,7 +9,7 @@ export function parseSearxngResponse(parsed) {
 				title: String(item.title || url).trim(),
 				url,
 				snippet: String(item.content || "").replace(/\s+/g, " ").trim(),
-				publishedAt: normalizeDateTag(item.publishedDate || item.pubdate),
+				publishedAt: normalizeTimestamp(item.publishedDate || item.pubdate),
 				sources: ["searxng"],
 			};
 		})
@@ -45,9 +45,7 @@ export async function searchSearxng(query, opts) {
 	url.searchParams.set("q", appendExcludeSites(buildDomainQuery(query, domains), excludeDomains));
 	url.searchParams.set("format", "json");
 	url.searchParams.set("safesearch", "0");
-	if (recency && ["day", "week", "month", "year"].includes(recency)) {
-		url.searchParams.set("time_range", recency);
-	}
+	if (recency) url.searchParams.set("time_range", isHourly(recency) ? "day" : recency);
 
 	const headers = {
 		accept: "application/json",

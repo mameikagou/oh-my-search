@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { fetchText, normalizeTimestamp, recencyToIsoTimestamp } from "../http.mjs";
 
 const HN_SEARCH_URL = "https://hn.algolia.com/api/v1/search";
 const HN_ITEM_URL = "https://news.ycombinator.com/item?id=";
@@ -49,7 +49,7 @@ export function parseHnResponse(parsed) {
 				title,
 				url: hnUrl,
 				snippet,
-				publishedAt: normalizeDateTag(item.created_at || item.created_at_i),
+				publishedAt: normalizeTimestamp(item.created_at || item.created_at_i),
 				sources: ["hn"],
 			};
 		})
@@ -63,13 +63,8 @@ export async function searchHn(query, opts) {
 	url.searchParams.set("tags", "(story,comment)");
 	url.searchParams.set("hitsPerPage", String(Math.max(1, Math.min(20, num))));
 
-	const afterIso = recencyToIsoDate(recency);
-	if (afterIso) {
-		const ts = Math.floor(Date.parse(`${afterIso}T00:00:00Z`) / 1000);
-		if (Number.isFinite(ts)) {
-			url.searchParams.set("numericFilters", `created_at_i>=${ts}`);
-		}
-	}
+	const afterIso = recencyToIsoTimestamp(recency, opts.now);
+	if (afterIso) url.searchParams.set("numericFilters", `created_at_i>=${Math.floor(Date.parse(afterIso) / 1000)}`);
 
 	const { response, body } = await fetchText(url.href, {
 		method: "GET",

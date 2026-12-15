@@ -27,7 +27,7 @@ function withTempCache(fn) {
 }
 
 test("anysearch: extractAnysearchDate parses ISO and trailing English dates", () => {
-	assert.equal(extractAnysearchDate({ published_at: "2026-11-30T02:03:00Z" }), "2026-11-30");
+	assert.equal(extractAnysearchDate({ published_at: "2026-11-30T02:03:00Z" }), "2026-11-30T02:03:00.000Z");
 	assert.equal(extractAnysearchDate({ content: "Some summary text date: May 19, 2026" }), "2026-05-19");
 	assert.equal(extractAnysearchDate({ content: "Another blurb date: Nov 3, 2026" }), "2026-11-03");
 	assert.equal(extractAnysearchDate({ content: "No date present" }), "");

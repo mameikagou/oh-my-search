@@ -1,19 +1,20 @@
 import path from "node:path";
 import { getCacheDir } from "../config.mjs";
-import { matchesDomain } from "../query.mjs";
+import { HAN_RE, matchesDomain } from "../query.mjs";
 import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	appendExcludeSites,
 	buildDomainQuery,
 	fetchText,
 	normalizeDateTag,
+	normalizeTimestamp,
+	recencyHint,
 } from "../http.mjs";
 
 const ANYSEARCH_SEARCH_URL = "https://api.anysearch.com/v1/search";
 const ANYSEARCH_EXTRACT_URL = "https://api.anysearch.com/v1/extract";
 const ANYSEARCH_SIGNUP_URL = "https://www.anysearch.com/console/api-keys";
 const ANYSEARCH_ANON_COOLDOWN_MS = 10 * 60 * 1000;
-const CJK_RE = /[\u4e00-\u9fff]/;
 
 const MONTH_MAP = {
 	jan: "01", january: "01",
@@ -100,7 +101,7 @@ export function buildAnysearchHttpError(status, requestId, { keyed = false } = {
 
 /** Parse ISO dates or English "Nov 23, 2026" / trailing "date: May 19, 2026" tags. */
 export function extractAnysearchDate(item) {
-	const direct = normalizeDateTag(item?.published_at || item?.publishedAt || item?.date);
+	const direct = normalizeTimestamp(item?.published_at || item?.publishedAt || item?.date);
 	if (direct) return direct;
 	const text = `${item?.content || ""} ${item?.snippet || ""}`;
 	const m = text.match(/\bdate:\s*(?:(\d{4}-\d{2}-\d{2})|([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4}))/i);
@@ -168,18 +169,10 @@ export async function searchAnysearch(query, opts) {
 	const apiKey = config?.keys?.anysearch || "";
 	const keyed = Boolean(apiKey);
 
-	let effectiveQuery = appendExcludeSites(buildDomainQuery(query, domains), excludeDomains);
-	if (recency) {
-		const isCjk = CJK_RE.test(query);
-		const tag = isCjk
-			? ({ day: "最近一天", week: "最近一周", month: "最近一月", year: "最近一年" }[recency] || "")
-			: (recency === "day" ? "past 24 hours" : `past ${recency}`);
-		if (tag) effectiveQuery = `${effectiveQuery} ${tag}`;
-	}
-
-	const isCjk = CJK_RE.test(query);
+	const effectiveQuery = appendExcludeSites(buildDomainQuery(query, domains), excludeDomains);
+	const isCjk = HAN_RE.test(query);
 	const payload = {
-		query: effectiveQuery.trim(),
+		query: [effectiveQuery, recencyHint(recency, isCjk)].filter(Boolean).join(" ").trim(),
 		max_results: Math.max(1, Math.min(20, num)),
 		...(isCjk ? { zone: "cn", language: "zh-CN" } : {}),
 	};

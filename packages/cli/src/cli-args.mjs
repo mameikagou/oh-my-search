@@ -6,17 +6,26 @@
  * or `-site:` exclusions without quoting. `fetch` / `providers` stay strict.
  */
 
-export const RECENCY_VALUES = Object.freeze(["day", "week", "month", "year"]);
+import core from "./core.mjs";
 
 export const SEARCH_SPEC = {
 	lenient: true,
-	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--max-snippet"],
-	boolFlags: ["--json", "--no-cache"],
+	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--sort", "--max-snippet"],
+	boolFlags: ["--json", "--no-cache", "--news"],
 	integerFlags: ["-n", "--num", "--max-snippet"],
 	listFlags: ["--domain", "--exclude-domain"],
 	// Value-driven short aliases: in lenient mode they only count as flags when the value is valid
 	// (`-p exa`, `-r week`), so `mkdir -p foo`, `ssh -p 22`, `grep -r foo` stay query text.
 	shortAliases: { "-p": "--provider", "-r": "--recency" },
+};
+
+export const WIRE_SPEC = {
+	lenient: false,
+	valueFlags: ["--minutes", "--lang", "--ticker", "--filter", "--source", "--num"],
+	boolFlags: ["--json"],
+	integerFlags: ["--minutes", "--num"],
+	listFlags: ["--ticker", "--source"],
+	shortAliases: { "-n": "--num" },
 };
 
 export const FETCH_SPEC = {
@@ -28,7 +37,7 @@ export const FETCH_SPEC = {
 };
 
 const DEFAULT_ACCEPT = {
-	"--recency": (v) => RECENCY_VALUES.includes(String(v).toLowerCase()),
+	"--recency": (v) => core.RECENCY_VALUES.includes(String(v).toLowerCase()),
 };
 
 function shortFlagList(spec) {

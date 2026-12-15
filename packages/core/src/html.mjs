@@ -243,6 +243,19 @@ function attrValue(attrs, name) {
 	return parseAttrs(attrs).get(name) ?? null;
 }
 
+export function parseRssItems(xml) {
+	return outerElements(xml, "item").map((item) => {
+		const block = xml.slice(item.innerStart, item.innerEnd);
+		const fields = {};
+		for (const field of outerElements(block, "title|link|pubDate|source")) {
+			const text = block.slice(field.innerStart, field.innerEnd).trim();
+			fields[field.name] = text.startsWith("<![CDATA[") ? text.slice(9, -3) : decodeHtmlEntities(text);
+			if (field.name === "source") fields.sourceUrl = attrValue(block.slice(field.start, field.innerStart), "url");
+		}
+		return fields;
+	});
+}
+
 // ---------------------------------------------------------------------------
 // Snippets and titles
 // ---------------------------------------------------------------------------

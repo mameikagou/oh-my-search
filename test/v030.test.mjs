@@ -160,7 +160,7 @@ test("keenable crawl time is never reported as publishedAt", async () => {
 		const { hits } = await searchKeenable("q", { config: BASE_CONFIG, num: 5 });
 		assert.equal(hits[0].publishedAt, "");
 		assert.equal(hits[0].crawledAt, "2026-11-30T00:00:00.000Z", "full UTC timestamp kept (v0.4.3)");
-		assert.equal(hits[1].publishedAt, "2026-11-29");
+		assert.equal(hits[1].publishedAt, "2026-11-29T00:00:00.000Z");
 	} finally {
 		mock.restore();
 	}
@@ -171,10 +171,10 @@ test("GitHub issue search uses created_at as publishedAt and keeps updatedAt sep
 		number: 1, title: "t", html_url: "https://github.com/o/r/issues/1", repository_url: "https://api.github.com/repos/o/r",
 		state: "open", created_at: "2025-01-01T00:00:00Z", updated_at: "2026-11-30T00:00:00Z",
 	}] });
-	assert.equal(hit.publishedAt, "2025-01-01");
-	assert.equal(hit.updatedAt, "2026-11-30");
+	assert.equal(hit.publishedAt, "2025-01-01T00:00:00.000Z");
+	assert.equal(hit.updatedAt, "2026-11-30T00:00:00.000Z");
 	const merged = mergeMultiHits([{ provider: "github", hits: [hit] }], 5);
-	assert.equal(merged[0].updatedAt, "2026-11-30");
+	assert.equal(merged[0].updatedAt, "2026-11-30T00:00:00.000Z");
 });
 
 // ---------------------------------------------------------------------------
@@ -728,7 +728,7 @@ test("DeepSeek search/fetch: request shape, summary snippets, dates, error hints
 		const { hits } = await searchDeepseek("q", { config: authorized, num: 99, excludeDomains: ["csdn.net"] });
 		assert.deepEqual(lastBody, { query: "q -site:csdn.net", count: 50, need_content: false });
 		assert.equal(hits[0].snippet, "long summary");
-		assert.equal(hits[0].publishedAt, "2026-11-30");
+		assert.equal(hits[0].publishedAt, "2026-11-30T08:00:00.000Z");
 
 		// authorized: paid reader is the last resort of the auto chain
 		const res = await fetchPage("https://blocked.test/p", { config: authorized, store: freshStore() });

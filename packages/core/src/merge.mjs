@@ -1,4 +1,4 @@
-import { normalizeUrlForDedup, recencyToIsoDate } from "./http.mjs";
+import { isHourly, normalizeUrlForDedup, recencyToIsoTimestamp } from "./http.mjs";
 import { LOCALE_SEGMENTS } from "./locale.mjs";
 import { urlMatchesPathFilter } from "./query.mjs";
 
@@ -32,24 +32,8 @@ function hostMatches(host, list) {
 
 const DAY_MS = 86400 * 1000;
 
-function isoDaysAgo(days, now = Date.now()) {
-	return new Date(now - days * DAY_MS).toISOString().slice(0, 10);
-}
-
-/**
- * Cutoff date used for *local* ranking/filtering. Providers keep the looser `recencyToIsoDate` window (day = 2 days)
- * as an upstream filter so timezone skew never drops a fresh post; locally "day" means since yesterday (UTC date),
- * so a post from three days ago is no longer treated as in-window.
- */
-export function rankCutoffIso(recency, now = Date.now()) {
-	if (!recency) return undefined;
-	if (recency === "day") return isoDaysAgo(1, now);
-	return recencyToIsoDate(recency);
-}
-
 function hitDate(hit) {
-	const date = String(hit.publishedAt || hit.updatedAt || "").slice(0, 10);
-	return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+	return hit.publishedAt || hit.updatedAt || "";
 }
 
 /**
@@ -60,7 +44,8 @@ export function recencyBucket(hit, cutoffIso) {
 	if (!cutoffIso) return 0;
 	const date = hitDate(hit);
 	if (!date) return 1;
-	return date >= cutoffIso ? 0 : 2;
+	if (date.length === 10) return date >= cutoffIso.slice(0, 10) ? 0 : 2;
+	return Date.parse(date) >= Date.parse(cutoffIso) ? 0 : 2;
 }
 
 /** Tier offset that keeps every stale hit behind every in-window / undated hit, whatever prefer/path bonuses apply. */
@@ -81,7 +66,7 @@ const STALE_TIER = 10;
  * @param {{ recency?: string, demoteHosts?: string[], preferHosts?: string[], domains?: string[], useDefaultDemotions?: boolean, pathFilters?: Array<{host: string, pathPrefix: string}>, now?: number }} opts
  */
 function computeRankedEntries(hits, opts = {}) {
-	const cutoff = rankCutoffIso(opts.recency, opts.now);
+	const cutoff = recencyToIsoTimestamp(opts.recency, opts.now);
 	const prefer = opts.preferHosts || [];
 	const pathFilters = opts.pathFilters || [];
 	const targeted = (opts.domains || []).map((d) => String(d).toLowerCase().replace(/^www\./, ""));
@@ -98,7 +83,7 @@ function computeRankedEntries(hits, opts = {}) {
 		return p;
 	};
 	const tiered = hits.map((h, i) => {
-		const host = hostOf(h.url);
+		const host = h.publisherHost || hostOf(h.url);
 		const bucket = recencyBucket(h, cutoff);
 		const demoted = hostMatches(host, demote);
 		const qPenalty = qualityPenalty(h);
@@ -112,7 +97,7 @@ function computeRankedEntries(hits, opts = {}) {
 			(pathFilters.some((f) => urlMatchesPathFilter(h.url, f)) ? 1 : 0);
 		return { h, i, tier, band };
 	});
-	tiered.sort((a, b) => a.tier - b.tier || a.i - b.i);
+	tiered.sort((a, b) => (opts.sort === "time" && newestFirst(a.h, b.h)) || a.tier - b.tier || a.i - b.i);
 	return tiered;
 }
 
@@ -124,7 +109,9 @@ export function rankHits(hits, opts = {}) {
 	return entries.map((t) => t.h);
 }
 
-const RECENCY_SPAN_DAYS = { day: 1, week: 7, month: 30, year: 365 };
+export function newestFirst(a, b) {
+	return (Date.parse(hitDate(b)) || 0) - (Date.parse(hitDate(a)) || 0);
+}
 
 /**
  * Keep clearly out-of-window hits out of a `recency` result list (input should already be rank-ordered):
@@ -136,7 +123,7 @@ const RECENCY_SPAN_DAYS = { day: 1, week: 7, month: 30, year: 365 };
  * in-window hits first.
  */
 export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
-	const cutoff = rankCutoffIso(recency, now);
+	const cutoff = recencyToIsoTimestamp(recency, now);
 	if (!cutoff || !hits?.length) return hits;
 	const isStale = (h) => recencyBucket(h, cutoff) === 2;
 	const mark = (h) => (isStale(h) ? { ...h, recencyBackfilled: true } : h);
@@ -144,8 +131,8 @@ export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
 	if (!fresh.length) return hits.map(mark);
 	const enough = Math.min(Math.max(1, Number(limit) || 1), 3);
 	if (fresh.length >= enough) return fresh;
-	const spanDays = Math.max(RECENCY_SPAN_DAYS[recency] || 7, 7);
-	const floor = new Date(Date.parse(`${cutoff}T00:00:00Z`) - spanDays * DAY_MS).toISOString().slice(0, 10);
+	const cutoffMs = Date.parse(cutoff);
+	const floor = new Date(cutoffMs - Math.max(now - cutoffMs, 7 * DAY_MS)).toISOString().slice(0, 10);
 	return hits.filter((h) => !isStale(h) || hitDate(h) >= floor).map(mark);
 }
 
@@ -398,30 +385,24 @@ export function getBaseHost(rawUrl) {
 	}
 }
 
+const TITLE_SUFFIX = /\s+[-–—|_·]\s+[^-–—|_·]{1,40}$/;
+
+function foldTitle(title) {
+	return title.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
+}
+
 export function normalizeTitleFingerprint(title) {
-	const raw = String(title || "").trim();
-	if (!raw) return "";
-	// Strip trailing " - Site Name" / " | Site Name" / " — Site Name" suffixes before fingerprinting
-	// (up to two levels: "Topic - Category - Forum"), as long as a meaningful head remains.
-	const fold = (s) => s.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
-	let head = raw;
-	for (let i = 0; i < 2; i += 1) {
-		const next = head.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim();
-		if (!next || next === head || fold(next).length < 10) break;
-		head = next;
-	}
-	const norm = fold(head);
+	const norm = foldTitle(titleHead(title));
 	// Only fingerprint meaningful titles (>= 10 chars) so short generic labels don't collide
 	return norm.length >= 10 ? norm.slice(0, 64) : "";
 }
 
-/** Head of a title with up to two " - Site" suffixes removed (same rule as normalizeTitleFingerprint). */
+/** Head of a title with up to two " - Site" suffixes removed (e.g. "Topic - Category - Forum"). */
 function titleHead(title) {
-	const fold = (s) => s.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
 	let head = String(title || "").trim();
 	for (let i = 0; i < 2; i += 1) {
-		const next = head.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim();
-		if (!next || next === head || fold(next).length < 10) break;
+		const next = head.replace(TITLE_SUFFIX, "").trim();
+		if (!next || next === head || foldTitle(next).length < 10) break;
 		head = next;
 	}
 	return head;
@@ -440,6 +421,10 @@ export function isSpecificTitle(title) {
 	return latin.replace(/\s+/g, " ").length >= 24 && words.length >= 4;
 }
 
+function baseHostOfHit(hit) {
+	return getBaseHost(hit.publisherHost ? `https://${hit.publisherHost}` : hit.url);
+}
+
 /**
  * Title-dedup keys: same registrable site + fingerprint always dedups (translated / mirrored copies);
  * across sites only high-specificity headlines do (news syndication), never short generic titles.
@@ -447,7 +432,7 @@ export function isSpecificTitle(title) {
 function titleDedupKeys(item) {
 	const fp = normalizeTitleFingerprint(item?.title);
 	if (!fp) return null;
-	return { site: `${getBaseHost(item.url)}|${fp}`, cross: isSpecificTitle(item.title) ? fp : "" };
+	return { site: `${baseHostOfHit(item)}|${fp}`, cross: isSpecificTitle(item.title) ? fp : "" };
 }
 
 
@@ -553,9 +538,26 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	if (options.rank) limit = Number.POSITIVE_INFINITY;
 	const byKey = new Map();
 	const orders = sourceResults.map(() => []);
+	const { news, recency, now, sort } = options.rank || {};
+	const newsCutoff = news && recencyToIsoTimestamp(recency, now);
+	// RSS 的跳转链接和原文 URL 不同。先按媒体和标题找到原文，再共用 URL 合并逻辑。
+	const headlineKey = (hit) => `${baseHostOfHit(hit)}|${hit.title.toLowerCase()}`;
+	const originals = new Map();
+	if (sourceResults.some((sr) => sr.provider === "google-news")) {
+		for (const sr of sourceResults) {
+			for (const hit of sr.hits || []) {
+				if (hit.publisherHost || !hit.title) continue;
+				const key = headlineKey(hit);
+				originals.set(key, hit.url);
+				originals.set(key.replace(TITLE_SUFFIX, ""), hit.url);
+			}
+		}
+	}
 
 	sourceResults.forEach((sr, sIdx) => {
 		(sr.hits || []).forEach((h, rank) => {
+			const original = h.publisherHost && originals.get(headlineKey(h));
+			if (original) h = { ...h, url: original, publisherHost: undefined };
 			const key = normalizeLocaleMirrorKey(h.url);
 			if (!key) return;
 			const existing = byKey.get(key);
@@ -575,7 +577,12 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				}
 				if (isShellText(existing.title) && h.title && !isShellText(h.title)) existing.title = String(h.title).trim();
 				if (!existing.title && h.title) existing.title = h.title;
-				if (!existing.publishedAt && h.publishedAt) existing.publishedAt = h.publishedAt;
+				// 同一篇文章的当地日期与 UTC 时间可能跨日。以当地日期的正午为中心，容许前后一天。
+				const dateOnly = existing.publishedAt.length === 10;
+				if (h.publishedAt && (!existing.publishedAt || (dateOnly && h.publishedAt.length > 10 &&
+					Math.abs(Date.parse(h.publishedAt) - Date.parse(`${existing.publishedAt}T12:00:00Z`)) <= 36 * 3600_000))) {
+					existing.publishedAt = h.publishedAt;
+				}
 				if (!existing.updatedAt && h.updatedAt) existing.updatedAt = h.updatedAt;
 				if (!existing.crawledAt && h.crawledAt) existing.crawledAt = h.crawledAt;
 				if (existing.url.startsWith("http://") && h.url.startsWith("https://") && urlLocale(h.url) === urlLocale(existing.url)) {
@@ -587,6 +594,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				byKey.set(key, {
 					title: String(h.title || h.url || "").trim(),
 					url: String(h.url || "").trim(),
+					...(h.publisherHost ? { publisherHost: h.publisherHost } : {}),
 					snippet: String(h.snippet || "").trim(),
 					publishedAt: String(h.publishedAt || "").trim(),
 					updatedAt: h.updatedAt ? String(h.updatedAt).trim() : undefined,
@@ -617,6 +625,11 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		if (seen.has(key)) return false;
 		seen.add(key);
 
+		// 先合并同一篇文章的时间精度，再过滤，避免过期标题挡住窗内的其他报道。
+		if (newsCutoff) {
+			if (!item.publishedAt || (isHourly(recency) && item.publishedAt.length === 10)) return false;
+			if (recencyBucket(item, newsCutoff) !== 0) return false;
+		}
 		const titleFp = titleDedupKeys(item);
 		if (titleSeen(titleFp)) {
 			// Skip duplicate translated / syndicated mirror of the exact same headline
@@ -626,7 +639,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		// When options.rank is set, enforce maxPerHost AFTER ranking so a dated 3rd/4th hit from one host
 		// cannot jump back into the top results ahead of diverse hosts (while keeping penalized/stale hits behind).
 		if (!options.rank) {
-			const host = getBaseHost(item.url);
+			const host = baseHostOfHit(item);
 			if (maxPerHost > 0 && host && (hostCounts.get(host) || 0) >= maxPerHost) {
 				deferred.push({ item, titleFp });
 				return false;
@@ -692,7 +705,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				const overflow = [];
 				for (const entry of entries) {
 					if (entry.band !== bandId) continue;
-					const host = getBaseHost(entry.h.url);
+					const host = baseHostOfHit(entry.h);
 					if (host && (counts.get(host) || 0) >= maxPerHost) {
 						overflow.push(entry.h);
 					} else {
@@ -708,7 +721,10 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	} else {
 		ordered = picked;
 	}
-	return ordered.slice(0, finalLimit).map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
+	if (!news && recency) ordered = applyRecencyCutoff(ordered, recency, finalLimit, now);
+	const selected = ordered.slice(0, finalLimit);
+	if (sort === "time" && maxPerHost > 0) selected.sort(newestFirst);
+	return selected.map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
 }
 
 /** Snippet length for merge decisions; loading / bot-check placeholders count as empty. */

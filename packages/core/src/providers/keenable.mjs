@@ -1,4 +1,4 @@
-import { buildDomainQuery, fetchText, normalizeDateTag, normalizeTimestamp, recencyToIsoDate } from "../http.mjs";
+import { buildDomainQuery, fetchText, normalizeTimestamp, recencyToIsoDate } from "../http.mjs";
 
 const KEENABLE_ORIGIN = "https://api.keenable.ai";
 
@@ -27,7 +27,7 @@ export async function searchKeenable(query, opts) {
 	};
 	if (domains?.length === 1) body.site = domains[0];
 
-	const after = recencyToIsoDate(recency);
+	const after = recencyToIsoDate(recency, opts.now);
 	if (after) body.published_after = after;
 
 	const { response, body: raw } = await fetchText(endpoint, {
@@ -48,7 +48,7 @@ export async function searchKeenable(query, opts) {
 			url: String(r.url || "").trim(),
 			snippet: String(r.snippet || r.description || "").trim(),
 			// acquired_at is the crawl time, not the publication time — never present it as publishedAt.
-			publishedAt: normalizeDateTag(r.published_at),
+			publishedAt: normalizeTimestamp(r.published_at),
 			crawledAt: normalizeTimestamp(r.acquired_at) || undefined,
 			sources: ["keenable"],
 		}))
@@ -94,6 +94,6 @@ export async function fetchKeenable(url, opts) {
 		source: "keenable",
 		upstreamTruncated: item.truncated === true,
 		upstreamTotalChars: Number.isFinite(totalReported) && totalReported > 0 ? totalReported : undefined,
-		publishedAt: normalizeDateTag(item.published_at) || undefined,
+		publishedAt: normalizeTimestamp(item.published_at) || undefined,
 	};
 }

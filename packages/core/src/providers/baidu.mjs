@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag } from "../http.mjs";
+import { fetchText, isHourly, normalizeTimestamp } from "../http.mjs";
 
 const BAIDU_SEARCH_URL = "https://qianfan.baidubce.com/v2/ai_search/web_search";
 
@@ -24,7 +24,7 @@ export function parseBaiduSearchResponse(parsed) {
 			title: String(r.title || r.web_anchor || r.url || "").trim(),
 			url: String(r.url || "").trim(),
 			snippet: String(r.content || r.snippet || "").trim(),
-			publishedAt: normalizeDateTag(r.date),
+			publishedAt: normalizeTimestamp(r.date),
 			sources: ["baidu"],
 		}))
 		.filter((h) => h.url);
@@ -44,7 +44,7 @@ export async function searchBaidu(query, opts) {
 	if (domains?.length) {
 		searchFilter.match = { site: domains.slice(0, 20) };
 	}
-	if (recency === "day") {
+	if (recency === "day" || isHourly(recency)) {
 		searchFilter.range = {
 			page_time: { gte: chinaDateString(-1), lte: chinaDateString(0) },
 		};

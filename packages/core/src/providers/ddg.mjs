@@ -2,7 +2,7 @@ import { parseDdgHtml } from "../html.mjs";
 import { appendExcludeSites, buildDomainQuery, fetchText, USER_AGENT } from "../http.mjs";
 
 const DDG_SEARCH_URL = "https://html.duckduckgo.com/html/";
-const RECENCY_TO_DF = { day: "d", week: "w", month: "m", year: "y" };
+const RECENCY_TO_DF = { "1h": "d", "6h": "d", day: "d", week: "w", month: "m", year: "y" };
 
 export async function searchDdg(query, opts) {
 	const { num = 8, domains, excludeDomains, recency, signal } = opts;

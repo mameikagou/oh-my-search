@@ -583,7 +583,7 @@ test("update --check reports versions without running anything; update runs only
 	assert.match(r.out, /up to date/);
 	assert.deepEqual(runs, []);
 
-	await captureLog(() => cmdUpdate([], { checkLatest: async () => "0.5.0", install: git, run }));
+	await captureLog(() => cmdUpdate([], { checkLatest: async () => "9.9.9", install: git, run }));
 	assert.deepEqual(runs, ["git -C /src/oms pull --ff-only"]);
 
 	r = await captureLog(() => cmdUpdate([], { checkLatest: async () => { throw new Error("offline"); }, install: npm, run }));

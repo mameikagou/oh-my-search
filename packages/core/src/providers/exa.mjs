@@ -4,16 +4,16 @@ import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	buildDomainQuery,
 	fetchText,
-	normalizeDateTag,
+	normalizeTimestamp,
 	parseSseOrJsonRpc,
-	recencyToIsoDate,
+	recencyHint,
+	recencyToIsoTimestamp,
 } from "../http.mjs";
-import { matchesDomain, stripBooleanOperators } from "../query.mjs";
+import { HAN_RE, matchesDomain, stripBooleanOperators } from "../query.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp?tools=web_search_exa";
 const EXA_REST_SEARCH_URL = "https://api.exa.ai/search";
 const EXA_ANON_COOLDOWN_MS = 10 * 60 * 1000;
-const CJK_RE = /[\u4e00-\u9fff]/;
 
 function statePath() {
 	return path.join(getCacheDir(), "exa-state.json");
@@ -71,7 +71,7 @@ export function parseExaTextPayload(payloadText) {
 						title: typeof r?.title === "string" && r.title.trim() ? r.title.trim() : url,
 						url,
 						snippet: extractExaSnippet(r?.text, r?.highlights),
-						publishedAt: normalizeDateTag(r?.publishedDate || r?.published_date),
+						publishedAt: normalizeTimestamp(r?.publishedDate || r?.published_date),
 						sources: ["exa"],
 					};
 				})
@@ -105,7 +105,7 @@ export function parseExaTextPayload(payloadText) {
 			title: title || url,
 			url,
 			snippet,
-			publishedAt: normalizeDateTag(publishedRaw),
+			publishedAt: normalizeTimestamp(publishedRaw),
 			sources: ["exa"],
 		});
 	}
@@ -164,8 +164,8 @@ async function searchExaRest(query, opts) {
 	};
 	if (domains?.length) payload.includeDomains = domains;
 	else if (excludeDomains?.length) payload.excludeDomains = excludeDomains;
-	const startDate = recencyToIsoDate(recency);
-	if (startDate) payload.startPublishedDate = `${startDate}T00:00:00.000Z`;
+	if (opts.news) payload.category = "news";
+	if (recency) payload.startPublishedDate = recencyToIsoTimestamp(recency, opts.now);
 
 	const { response, body } = await fetchText(EXA_REST_SEARCH_URL, {
 		method: "POST",
@@ -203,14 +203,7 @@ export async function searchExa(rawQuery, opts) {
 	}
 
 	const withDomains = buildDomainQuery(query, domains);
-	let mcpQuery = withDomains;
-	if (recency) {
-		const isCjk = CJK_RE.test(query);
-		const tag = isCjk
-			? ({ day: "最近一天", week: "最近一周", month: "最近一月", year: "最近一年" }[recency] || "")
-			: (recency === "day" ? "past 24 hours" : `past ${recency}`);
-		if (tag) mcpQuery = `${withDomains} ${tag}`;
-	}
+	const mcpQuery = [withDomains, recencyHint(recency, HAN_RE.test(query))].filter(Boolean).join(" ");
 
 	const { response, body } = await fetchText(EXA_MCP_URL, {
 		method: "POST",

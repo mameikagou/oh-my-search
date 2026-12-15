@@ -11,13 +11,17 @@ Use `oh-my-search` (short alias: `oms`) for fast multi-source web search and cle
 
 ```bash
 oms search "<query>"                 # keyless multi-source search, consensus-first
+oms search "<query>" --news -r 1h    # breaking news with UTC publication times
+oms wire --minutes 15 --filter "Fed|利率" # financial headlines matching either phrase
+oms w --ticker NVDA,QQQ --lang en -n 10 --json
+oms search "<query>" --sort time     # newest results first across regular sources
 oms search <words> -site:csdn.net    # site: restricts / -site: excludes; flags & error codes work unquoted
 oms search "site:x.com/<handle> <topic>"  # short focused words beat long boolean OR chains
 oms fetch "<url>"                    # clean Markdown; footer shows total length + next --offset
 oms fetch "<url>" --offset <n>       # continue a long page (served from a 10-minute local cache)
 oms fetch "<url>" --objective "<q>"  # relevant passages only (remote or local zero-dep BM25; output says if not applied)
 oms providers                        # active providers, quotas, env var names, signup links
-oms providers disable <id>           # stop retrying an out-of-credit / invalid-key provider
+oms providers disable <id>           # manually exclude a source from automatic routing
 oms providers enable <id>            # re-enable a provider and clear its cooldown
 oms quota                            # each key's usage this period + projected run-out day
 oms update --check                   # check for newer releases on GitHub
@@ -25,13 +29,22 @@ oms update --check                   # check for newer releases on GitHub
 
 Flags and settings live in the CLI, not here — don't guess them from memory: **`oms --help`** (overview) → **`oms <command> --help`** (that command's flags) → **`oms help config`** (every env var, config key, quota and signup link). For MCP clients, use the decoupled **`oh-my-search-mcp`** stdio server (`npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp`; refuses private-network URLs by default unless `OMS_ALLOW_PRIVATE_NETWORK=1`).
 
+## Financial headlines
+
+`oms wire` reads the latest batch directly from FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn. By default it shows up to 30 headlines from the last 60 minutes, newest first in UTC. `[!]` marks high priority. Use `--minutes 0` for the full available batch, `--lang zh` for Chinese feeds or `--source financialjuice,treeofalpha` to select feeds.
+
+`--ticker` filters general feeds by symbol and adds Yahoo Finance news RSS. Set `FINNHUB_API_KEY` or `finnhubApiKey` to include Finnhub general news or one company news request per ticker. With `--minutes 0`, Finnhub company news covers yesterday and today in UTC. `--filter` matches any of the quoted `|`-separated phrases literally, ignoring case, across all sources.
+
+High-priority FinancialJuice headlines may reach the free RSS feed 1–2 minutes after Pro/Elite. Cross-check time-sensitive reports with TreeofAlpha or Jin10.
+
 ## Principles
 
 - **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub profile/repo/issue/PR/release/file URLs (structured profile repos, README, state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
-- **Out-of-credit or invalid-key providers:** HTTP 402 cools down automatically for 6h and HTTP 401 for 24h (lifted immediately when a new key is set). When a provider repeatedly fails with HTTP 402 / quota exhausted / invalid key, proactively run `oms providers disable <id>` and tell the user to run `oms providers enable <id>` after refilling credits or rotating the key.
+- **Key cooldowns** last 6h for HTTP 402 and 24h for HTTP 401. A new key takes effect immediately. Keep Keenable, Parallel, Exa, AnySearch and Jina enabled so automatic routing can use their keyless endpoints during cooldown.
 - **Trust the pagination footer.** `[oh-my-search: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
-- **Time-sensitive questions:** add `--recency day|week|month` (buckets in-window dates first) and check dates shown next to each hit (`published`, `updated …`, or `crawled …` = when the engine last saw it). Prices, flash sales and stock change by the minute: a snippet is only a crawler snapshot — verify on the target page with `oms fetch <url> --no-cache` before concluding.
-- **Repeated searches:** an identical search within 5 minutes is answered from a local cache (header says `Cached`); pass `--no-cache` (`noCache: true` in tools) only when you need fresh results.
+- **Breaking news** uses `--news` (`news: true` in tools). It bypasses the search cache and defaults to `--recency day --sort time`. Use `-r 1h` or `-r 6h` for reports with a precise publication time. Longer windows also accept date-only reports from the cutoff day. Use `--sort relevance` for consensus ranking.
+- **Time-sensitive questions** can use `--recency 1h|6h|day|week|month|year`. Check publication, update and crawl times separately. Verify prices and availability with `oms fetch <url> --no-cache`.
+- **Repeated regular searches** use a 5-minute local cache. Pass `--no-cache` (`noCache: true` in tools) for fresh results.
 - **GitHub API quota:** anonymous is 60 req/h (`ETag 304` hits cost 0 quota). `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `OMS_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.
 
 ## Optional free keys (proactive onboarding)

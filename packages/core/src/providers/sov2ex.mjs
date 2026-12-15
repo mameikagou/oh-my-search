@@ -1,8 +1,7 @@
 import { cleanSnippet } from "../html.mjs";
-import { fetchText, normalizeDateTag } from "../http.mjs";
+import { fetchText, normalizeTimestamp, recencyToIsoTimestamp } from "../http.mjs";
 
 const SOV2EX_API = "https://www.sov2ex.com/api/search";
-const RECENCY_DAYS = { day: 2, week: 7, month: 30, year: 365 };
 
 function cleanHighlight(text) {
 	return cleanSnippet(text);
@@ -30,7 +29,7 @@ export function parseSov2exResponse(parsed) {
 				title: String(src.title || `V2EX #${id}`).trim(),
 				url: `https://www.v2ex.com/t/${id}`,
 				snippet: parts.join(" — ").slice(0, 800),
-				publishedAt: normalizeDateTag(src.created),
+				publishedAt: normalizeTimestamp(src.created),
 				sources: ["v2ex"],
 			};
 		})
@@ -44,10 +43,8 @@ export async function searchSov2ex(query, opts) {
 	url.searchParams.set("size", String(Math.max(1, Math.min(20, num))));
 	url.searchParams.set("sort", "sumup");
 
-	if (recency && RECENCY_DAYS[recency]) {
-		const gteSec = Math.floor((Date.now() - RECENCY_DAYS[recency] * 86400 * 1000) / 1000);
-		url.searchParams.set("gte", String(gteSec));
-	}
+	const afterIso = recencyToIsoTimestamp(recency, opts.now);
+	if (afterIso) url.searchParams.set("gte", String(Math.floor(Date.parse(afterIso) / 1000)));
 
 	const { response, body } = await fetchText(url.href, {
 		method: "GET",

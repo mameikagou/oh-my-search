@@ -3,7 +3,7 @@
 // No protocol code here — frontends only adapt the { text, details } result to their transport.
 
 import { formatPageFooter } from "./content.mjs";
-import { normalizeRecency } from "./http.mjs";
+import { normalizeRecency, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
 import { fetchPage, search } from "./index.mjs";
 
 const MAX_QUERIES = 4;
@@ -27,10 +27,10 @@ export const WEB_SEARCH_TOOL = {
 		"Use web_search for routine live web searches (fast, multi-source, zero model quota). Omit provider to use the default pool.",
 		"Use inline site: to target a site (site:github.com/owner/repo, site:arxiv.org, site:v2ex.com …) and -site: (or domainFilter entries like '-csdn.net') to exclude noisy domains.",
 		"Prefer a few focused words (site:x.com/<handle> <topic>) over long boolean OR chains; semantic engines ignore OR.",
-		"For time-sensitive questions (latest/today/still working?), set recencyFilter and check the dates shown next to each result.",
+		"For breaking news use news: true with recencyFilter '1h' or '6h'. Check publication times in UTC.",
 		"Follow up with fetch_content when you need the full text of a result URL.",
 		"Never block a search to ask for keys; if anonymous 402/429 limits recur or recall is weak, run `oms providers` once and share clickable free-tier signup links directly with the user.",
-		"If a provider keeps failing with HTTP 402 / out of credits or an invalid API key, proactively run `oms providers disable <id>` to stop retrying it and tell the user to run `oms providers enable <id>` after refilling or replacing the key.",
+		"During key cooldown, Keenable, Parallel, Exa, AnySearch and Jina use keyless access. Leave them enabled.",
 	],
 	inputSchema: {
 		type: "object",
@@ -62,10 +62,19 @@ export const WEB_SEARCH_TOOL = {
 				maxItems: 8,
 				description: "Restrict to domains (e.g. ['nodejs.org']); prefix with '-' to exclude (e.g. ['-csdn.net']).",
 			},
+			news: {
+				type: "boolean",
+				description: "Search recent news without caching. Defaults to the last day, newest first.",
+			},
 			recencyFilter: {
 				type: "string",
-				enum: ["day", "week", "month", "year"],
-				description: "Optional recency window: day, week, month, or year.",
+				enum: RECENCY_VALUES,
+				description: "Optional recency window. Hourly news requires an exact publication time.",
+			},
+			sort: {
+				type: "string",
+				enum: SORT_VALUES,
+				description: "Order by relevance or newest first (time).",
 			},
 			includeContent: {
 				type: "boolean",
@@ -198,8 +207,10 @@ export function formatCrawledTag(crawledAt, now = Date.now()) {
  */
 export function formatDateTag(h, now = Date.now()) {
 	const parts = [];
-	if (h?.publishedAt) parts.push(h.publishedAt);
-	if (h?.updatedAt && h.updatedAt !== h.publishedAt) parts.push(`updated ${h.updatedAt}`);
+	const compact = (date) => date.includes("T") ? `${date.slice(0, 16).replace("T", " ")}Z` : date;
+	if (h?.publisherHost) parts.push(h.publisherHost);
+	if (h?.publishedAt) parts.push(compact(h.publishedAt));
+	if (h?.updatedAt && h.updatedAt !== h.publishedAt) parts.push(`updated ${compact(h.updatedAt)}`);
 	if (!parts.length && h?.crawledAt) {
 		const crawled = formatCrawledTag(h.crawledAt, now);
 		if (crawled) parts.push(crawled);
@@ -272,6 +283,7 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 	} catch (err) {
 		throw new ToolInputError(`recencyFilter: ${err.message}`);
 	}
+	if (params.sort !== undefined && !SORT_VALUES.includes(params.sort)) throw new ToolInputError(`Invalid sort: use ${SORT_VALUES.join(", ")}`);
 	const num = typeof params.numResults === "number" ? params.numResults : undefined;
 
 	onProgress?.(`Searching ${queries.length} quer${queries.length === 1 ? "y" : "ies"} via oh-my-search...`);
@@ -283,6 +295,8 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 				domains: domains.length ? domains : undefined,
 				excludeDomains: excludeDomains.length ? excludeDomains : undefined,
 				recency,
+				news: params.news === true,
+				sort: params.sort,
 				noCache: params.noCache === true,
 				signal,
 			}),

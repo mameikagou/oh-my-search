@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { FETCH_SPEC, parseArgs, PROVIDERS_SPEC, QUOTA_SPEC, SEARCH_SPEC, UPDATE_SPEC } from "./cli-args.mjs";
+import { FETCH_SPEC, parseArgs, PROVIDERS_SPEC, QUOTA_SPEC, SEARCH_SPEC, UPDATE_SPEC, WIRE_SPEC } from "./cli-args.mjs";
 import core from "./core.mjs";
 import {
 	compareVersions,
@@ -30,6 +30,7 @@ const {
 	resolveProviderList,
 	search,
 	updateDisabledProviders,
+	wire,
 } = core;
 
 const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -48,6 +49,7 @@ export function resolveCliName(env = process.env, argv1 = process.argv[1]) {
 }
 
 const NAME = resolveCliName();
+const KEY_COOLDOWN_HINT = "During key cooldown, Keenable, Parallel, Exa, AnySearch and Jina use keyless access. Leave them enabled.";
 const HELP_FOOTER = `More: ${NAME} <command> --help · ${NAME} help config`;
 
 export function printMainHelp() {
@@ -55,21 +57,22 @@ export function printMainHelp() {
 
 Commands:
   search <query...>              multi-source search, consensus first            (alias: s)
+  wire [options]                 financial headlines in English and Chinese      (alias: w)
   fetch <url>                    clean Markdown with honest pagination            (alias: f)
-  providers [disable|enable id]  sources, quotas, disable out-of-credit ones      (alias: status)
+  providers [disable|enable id]  source status, quotas and preferences           (alias: status)
   quota [--offline]              usage of each key vs its free tier, run-out date
   update [--check]               check for / install a newer version
   help config                    environment variables, config file, optional keys
 
 Examples:
+  ${NAME} wire --minutes 15 --filter "Fed|利率"
+  ${NAME} search "central bank" --news -r 1h
   ${NAME} search "vite hmr broken" -site:csdn.net --recency month
-  ${NAME} search claude --dangerously-skip-permissions
-  ${NAME} fetch https://github.com/owner/repo/pull/123
   ${NAME} fetch <url> --objective "refund policy"   # only the relevant passages
-  ${NAME} providers disable keenable                # stop retrying an out-of-credit source
+  ${NAME} providers disable <id>                    # manually exclude a source from auto routing
 
 Leave --provider unset: auto already routes X posts, GitHub profile/repo/issue/PR/release/file URLs and JS-heavy pages.
-When a source keeps returning HTTP 402 / out of credits or an invalid key, run \`${NAME} providers disable <id>\` and tell the user to run \`${NAME} providers enable <id>\` after refilling or rotating the key.
+${KEY_COOLDOWN_HINT}
 MCP server: oh-my-search-mcp (installed alongside), or npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp
 ${HELP_FOOTER}`);
 }
@@ -80,7 +83,9 @@ function printSearchHelp() {
   -n, --num <1-20>         Max results (default 5–10 by pool size)
   --domain <d1,d2>         Only these domains (inline site:example.com also works)
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
-  -r, --recency <window>   day | week | month | year (dated results in the window rank first)
+  --news                   Search recent news without caching (default day, newest first)
+  -r, --recency <window>   ${core.RECENCY_VALUES.join(" | ")} (hourly news requires a publication time)
+  --sort <order>           ${core.SORT_VALUES.join(" | ")} (default relevance for regular searches)
   --max-snippet <chars>    Snippet length (default 600)
   --no-cache               Search again now instead of reusing the same query's results from the last 5 min
   --json                   Machine-readable output
@@ -93,8 +98,29 @@ Set OMS_DEBUG=1 to print per-source timings to stderr.
 
 Examples:
   ${NAME} search "rust async cancel" site:github.com
+  ${NAME} search "central bank" --news -r 6h --sort relevance
   ${NAME} search 回滚 公告 --recency week -n 8
   ${NAME} search "ERR_PNPM_PEER_DEP_ISSUES" -site:csdn.net --json`);
+}
+
+function printWireHelp() {
+	console.log(`${NAME} wire [options]   (alias: w)
+
+Read financial headlines directly from the selected feeds, newest first in UTC. [!] marks high priority.
+
+  --minutes <N>            Last N minutes (default 60, 0 keeps the full batch)
+  --lang <en|zh|all>       Request only feeds in this language (default all)
+  --ticker <SYM1,SYM2>     Match symbols in general feeds and include ticker-specific news
+  --filter "A|B"           Match any literal phrase, case-insensitive, across all headlines
+  --source <s1,s2>         Select financialjuice, treeofalpha, jin10, wscn, yahoo or finnhub
+  -n, --num <1-100>        Maximum headlines (default 30)
+  --json                   Machine-readable hits and errors
+
+Yahoo Finance RSS requires --ticker. Finnhub requires FINNHUB_API_KEY or finnhubApiKey.
+
+Examples:
+  ${NAME} wire --minutes 15 --filter "Fed|利率"
+  ${NAME} w --ticker NVDA,QQQ --lang en -n 10 --json`);
 }
 
 function printFetchHelp() {
@@ -129,9 +155,7 @@ Disabling a source saves it to \`disabledProviders\` in ${getConfigPath()} (pres
 mode 0600) so auto search, vertical routing, and fetch skip it. \`enable\` re-enables it and clears
 any active cooldown. Explicit \`-p <id>\` still tries a disabled source with a note.
 
-Agent guidance: if a source keeps failing with HTTP 402 / out of credits or an invalid API key,
-run \`${NAME} providers disable <id>\` proactively and tell the user to run
-\`${NAME} providers enable <id>\` after refilling credits or replacing the key.
+${KEY_COOLDOWN_HINT}
 
 Configure keys: ${NAME} help config`);
 }
@@ -175,6 +199,7 @@ function printConfigHelp() {
 	lines.push(
 		`  deepseek: a generic DEEPSEEK_API_KEY is only used with an explicit --provider deepseek (never by auto).`,
 		`  github: GH_TOKEN also works.`,
+		`  finnhub: FINNHUB_API_KEY / finnhubApiKey enables general and company news in wire only.`,
 		``,
 		`Behavior:`,
 		`  OMS_GITHUB_USE_GH_CLI=1   reuse \`gh auth token\` (config: githubUseGhCli). Default OFF: gh credentials are never read.`,
@@ -183,15 +208,14 @@ function printConfigHelp() {
 		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
 		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
 		`  config "rank": { "demoteHosts": [...], "preferHosts": [...] }   tune search ranking by host`,
-		`  config "disabledProviders": ["keenable", ...]   skip disabled sources in auto search/fetch (manage via \`${NAME} providers disable|enable <id>\`)`,
+		`  config "disabledProviders": []   skip listed sources in auto search/fetch (manage via \`${NAME} providers disable|enable <id>\`)`,
 		`  config "fallbackProviders": ["tavily", ...]   second tier, asked only when the others return < 5 results or < 2 answer (default tavily, baidu, deepseek; [] = always ask)`,
 		`  SEARXNG_TOKEN, SEARXNG_BASIC_USERNAME/PASSWORD   auth for a self-hosted SearXNG endpoint`,
 		`  HTTPS_PROXY / HTTP_PROXY  honored automatically (Node ≥ 22.16)`,
 		`  Legacy FREE_WEB_* variables and ~/.config/free-web/config.json are still read (OMS_* wins).`,
 		``,
 		`Out of credits / invalid key: HTTP 402 cools the key down for 6h and HTTP 401 for 24h. Rotating the key lifts its cooldown immediately.`,
-		`During cooldown, keenable, parallel, exa, anysearch and jina use keyless access. Automatic routing skips key-only sources.`,
-		`To disable a source persistently, run \`${NAME} providers disable <id>\`.`,
+		KEY_COOLDOWN_HINT,
 		``,
 		`Helping a user add a free key: run \`${NAME} providers\` and share the clickable signup URLs and`,
 		`free quotas from "Optional free-tier API keys" directly in chat so the user can click to grab one,`,
@@ -204,6 +228,8 @@ function printConfigHelp() {
 const HELP_BY_TOPIC = {
 	search: printSearchHelp,
 	s: printSearchHelp,
+	wire: printWireHelp,
+	w: printWireHelp,
 	fetch: printFetchHelp,
 	f: printFetchHelp,
 	providers: printProvidersHelp,
@@ -291,9 +317,11 @@ async function cmdSearch(argv) {
 	const num = flags["-n"] ?? flags["--num"];
 	const maxSnippet = Math.max(100, Math.min(2000, Number(flags["--max-snippet"] ?? 600) || 600));
 	const recency = flags["--recency"] ? String(flags["--recency"]).toLowerCase() : undefined;
-	if (recency && !["day", "week", "month", "year"].includes(recency)) {
-		usageError(`Invalid --recency "${recency}" (use day, week, month, or year)`);
+	if (recency && !core.RECENCY_VALUES.includes(recency)) {
+		usageError(`Invalid --recency "${recency}" (use ${core.RECENCY_VALUES.join(", ")})`);
 	}
+	const sort = flags["--sort"]?.toLowerCase();
+	if (sort && !core.SORT_VALUES.includes(sort)) usageError(`Invalid --sort "${sort}" (use ${core.SORT_VALUES.join(", ")})`);
 
 	let result;
 	try {
@@ -303,6 +331,8 @@ async function cmdSearch(argv) {
 			domains: splitList(flags["--domain"]),
 			excludeDomains: splitList(flags["--exclude-domain"]),
 			recency,
+			news: Boolean(flags["--news"]),
+			sort,
 			maxSnippet,
 			noCache: Boolean(flags["--no-cache"]),
 		});
@@ -324,6 +354,32 @@ async function cmdSearch(argv) {
 		return;
 	}
 	console.log(formatSearchMarkdown(result, maxSnippet));
+}
+
+async function cmdWire(argv) {
+	const { flags, pos, help, error } = parseArgs(argv, WIRE_SPEC);
+	if (error) usageError(error);
+	if (help) return printWireHelp();
+	if (pos.length) usageError("wire takes options only. Use --filter for keywords.");
+	let result;
+	try {
+		result = await wire({
+			minutes: flags["--minutes"] === undefined ? undefined : Number(flags["--minutes"]),
+			lang: flags["--lang"], ticker: flags["--ticker"], filter: flags["--filter"], source: flags["--source"],
+			num: flags["--num"] === undefined ? undefined : Number(flags["--num"]),
+		});
+	} catch (err) {
+		if (err instanceof RangeError) usageError(err.message);
+		throw err;
+	}
+	if (flags["--json"]) return console.log(JSON.stringify(result, null, 2));
+	const lines = result.hits.map((hit) => {
+		const time = hit.publishedAt.slice(0, 19).replace("T", " ");
+		const source = hit.sources.join("+") + (hit.origin ? ` · ${hit.origin}` : "");
+		return `${time}Z [${source}] ${hit.important ? "[!] " : ""}${hit.title}${hit.url ? `\n  ${hit.url}` : ""}`;
+	});
+	console.log(lines.join("\n") || "(no results)");
+	if (result.errors.length) console.error(`[warn] ${result.errors.join(" | ")}`);
 }
 
 async function cmdFetch(argv) {
@@ -437,7 +493,7 @@ function cmdProviders(argv) {
 	const quotaCooldownRows = rows.filter((r) => r.cooldown?.kind === "quota");
 	if (quotaCooldownRows.length) {
 		console.log(`\nCooling down due to credits/key errors: ${quotaCooldownRows.map((r) => `${r.id} (${r.cooldown.reason})`).join(", ")}`);
-		console.log(`  Disable persistently: ${NAME} providers disable ${quotaCooldownRows.map((r) => r.id).join(" ")}`);
+		console.log(`  ${KEY_COOLDOWN_HINT}`);
 	}
 
 	const upgradeable = rows.filter((r) => !r.paid && !r.disabled && r.signupUrl && !config.keys?.[r.id] && !r.status.includes("configured"));
@@ -578,6 +634,8 @@ export async function main(argv, { scriptPath } = {}) {
 			printConfigHelp();
 		} else if (cmd === "search" || cmd === "s") {
 			await cmdSearch(rest);
+		} else if (cmd === "wire" || cmd === "w") {
+			await cmdWire(rest);
 		} else if (cmd === "fetch" || cmd === "f") {
 			await cmdFetch(rest);
 		} else if (cmd === "providers" || cmd === "status") {

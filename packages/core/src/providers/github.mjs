@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { fetchText, normalizeTimestamp, recencyToIsoDate } from "../http.mjs";
 import { RESERVED_OWNERS, resolveGithubToken } from "./github-fetch.mjs";
 
 const GH_REPOS_URL = "https://api.github.com/search/repositories";
@@ -45,7 +45,7 @@ export function parseGithubReposResponse(parsed) {
 				snippet: [meta.length ? `[repo · ${meta.join(" · ")}]` : "[repo]", desc].filter(Boolean).join(" "),
 				// Repos have no publication date; pushed_at is "last activity".
 				publishedAt: "",
-				updatedAt: normalizeDateTag(r.pushed_at || r.updated_at) || undefined,
+				updatedAt: normalizeTimestamp(r.pushed_at || r.updated_at) || undefined,
 				sources: ["github"],
 			};
 		})
@@ -65,8 +65,8 @@ export function parseGithubIssuesResponse(parsed) {
 				title: `${repo ? `${repo}#${item.number}: ` : ""}${String(item.title || "").trim()}`.trim(),
 				url: item.html_url,
 				snippet: [`[${meta.join(" · ")}]`, body].filter(Boolean).join(" "),
-				publishedAt: normalizeDateTag(item.created_at),
-				updatedAt: normalizeDateTag(item.updated_at) || undefined,
+				publishedAt: normalizeTimestamp(item.created_at),
+				updatedAt: normalizeTimestamp(item.updated_at) || undefined,
 				sources: ["github"],
 			};
 		})
@@ -115,7 +115,7 @@ export async function searchGithub(query, opts) {
 		return { provider: "github", hits: [] };
 	}
 
-	const afterDate = recencyToIsoDate(recency);
+	const afterDate = recencyToIsoDate(recency, opts.now);
 	const { token } = await resolveGithubToken(config);
 
 	// Scoped to a specific repo (site:github.com/owner/repo): search issues/PRs directly.

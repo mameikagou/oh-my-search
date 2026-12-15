@@ -74,10 +74,10 @@ export function xSnowflakeTime(id) {
 	}
 }
 
-/** `YYYY-MM-DD` post date of an X status URL, decoded from its Snowflake ID ("" if not a status URL). */
+/** UTC publication time decoded from the Snowflake ID, or "" for non-status URLs. */
 export function xStatusDateFromUrl(rawUrl) {
 	const parsed = parseXStatusUrl(rawUrl);
-	return parsed ? xSnowflakeTime(parsed.id).slice(0, 10) : "";
+	return parsed ? xSnowflakeTime(parsed.id) : "";
 }
 
 export function canonicalizeXStatusUrl(rawUrl) {
@@ -184,7 +184,7 @@ export function parseFxTwitterResponse(parsed, fallbackUrl) {
 	if (!content) throw new Error("empty tweet content");
 	// safeIsoFromTimestamp: a malformed timestamp yields "" instead of a RangeError from toISOString().
 	const created = tweet.created_timestamp ? safeIsoFromTimestamp(tweet.created_timestamp) : "";
-	const publishedAt = (created || xSnowflakeTime(tweet.id || parseXStatusUrl(fallbackUrl)?.id)).slice(0, 10);
+	const publishedAt = created || xSnowflakeTime(tweet.id || parseXStatusUrl(fallbackUrl)?.id);
 	return {
 		title,
 		finalUrl: String(tweet.url || fallbackUrl).trim(),

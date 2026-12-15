@@ -13,7 +13,7 @@ import {
 import { canonicalCacheUrl, getPageStore, getSearchStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
-import { assertHttpUrl, assertPublicUrl, fetchText, isHttpUrl, normalizeRecency, redactUrlCredentials, USER_AGENT } from "./http.mjs";
+import { assertHttpUrl, assertPublicUrl, fetchText, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, USER_AGENT } from "./http.mjs";
 import {
 	classifyProviderFailureDetail,
 	clearProviderHealth,
@@ -25,7 +25,7 @@ import {
 	recordProviderFailure,
 	recordProviderSuccess,
 } from "./health.mjs";
-import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
+import { isShellText, mergeMultiHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
 import { recordUsage } from "./usage.mjs";
@@ -45,6 +45,7 @@ import {
 } from "./providers/fxtwitter.mjs";
 import { extractGithubScope, searchGithub } from "./providers/github.mjs";
 import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
+import { searchGoogleNews } from "./providers/google-news.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
 import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
@@ -55,6 +56,7 @@ import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
 import { searchWikipedia } from "./providers/wikipedia.mjs";
 import {
 	buildKeywordQuery,
+	HAN_RE,
 	parseSearchQuery,
 	resolveVerticalRoute,
 	urlMatchesAnyDomain,
@@ -71,6 +73,7 @@ for (const p of PROVIDER_CATALOG) {
 }
 
 const SEARCH_RUNNERS = {
+	"google-news": searchGoogleNews,
 	keenable: searchKeenable,
 	parallel: searchParallel,
 	exa: searchExa,
@@ -124,13 +127,14 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 	for (const h of hits || []) {
 		// Result URLs come from third parties: anything but http(s) (javascript:, data:, file:) never reaches output.
 		if (!h?.url || !isHttpUrl(h.url)) continue;
-		if (excludeDomains?.length && urlMatchesAnyDomain(h.url, excludeDomains)) continue;
+		const siteUrl = h.publisherHost ? `https://${h.publisherHost}` : h.url;
+		if (excludeDomains?.length && urlMatchesAnyDomain(siteUrl, excludeDomains)) continue;
 		if (excludePathFilters?.length && excludePathFilters.some((f) => urlMatchesPathFilter(h.url, f))) continue;
 		if (targetsX && isXNoiseUrl(h.url, domains)) continue;
 		let url = h.url;
 		if (targetsX) url = canonicalizeXStatusUrl(url);
 		// Positive site:/--domain targets are hints upstream; enforce them here (X mirrors and m.wikipedia allowed).
-		if (domains?.length && !urlMatchesTargetDomains(url, domains)) continue;
+		if (domains?.length && !urlMatchesTargetDomains(h.publisherHost ? siteUrl : url, domains)) continue;
 		if (siteTargets?.length && !urlMatchesSitePathFilters(url, siteTargets)) continue;
 		const next = {
 			...h,
@@ -146,7 +150,6 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 	return out;
 }
 
-const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 /** A slow exclusive vertical starts the general pool in parallel after this long. */
 const VERTICAL_HEDGE_MS = 2500;
 /** Any fallback pool (second tier, general pool after a vertical, ddg) still gets at least this much time even when
@@ -154,7 +157,7 @@ const VERTICAL_HEDGE_MS = 2500;
 const MIN_FALLBACK_BUDGET_MS = 4500;
 
 /** Everything that changes which sources run or how hits are cut; cooldowns are left out (they heal within minutes). */
-function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, num, maxSnippet, config }) {
+function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, sort, num, maxSnippet, config }) {
 	const keyIds = PROVIDER_CATALOG.filter((p) => p.supportsSearch).map((p) => `${p.id}:${providerKeyId(p.id, config)}`);
 	return JSON.stringify([
 		rawProvider,
@@ -162,6 +165,7 @@ function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recenc
 		[...(domains || [])].sort(),
 		[...(excludeDomains || [])].sort(),
 		recency || "",
+		sort,
 		num,
 		maxSnippet,
 		[...(config.disabledProviders || [])].sort(),
@@ -185,10 +189,14 @@ export async function search(query, options = {}) {
 	const nowMs = Date.now();
 	const config = stripQuotaCooledKeys(options.config || loadConfig(), nowMs);
 	const rawProvider = String(options.provider || "auto").trim().toLowerCase();
-	const providerList = resolveProviderList(rawProvider, config);
+	const news = options.news === true;
+	const recency = normalizeRecency(options.recency) || (news ? "day" : undefined);
+	const sort = options.sort ?? (news ? "time" : "relevance");
+	if (!SORT_VALUES.includes(sort)) throw new Error(`Invalid sort "${sort}": use ${SORT_VALUES.join(", ")}`);
+	let providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
 		throw new Error(
-			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, anysearch, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, deepseek, searxng, or a comma list.`,
+			`Unsupported provider "${options.provider}". Use auto, free, dual, google-news, keenable, parallel, exa, anysearch, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, deepseek, searxng, or a comma list.`,
 		);
 	}
 
@@ -199,11 +207,15 @@ export async function search(query, options = {}) {
 	const isDefaultMode =
 		rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
 	const isPresetMode = isDefaultMode || rawProvider === "fast" || rawProvider === "dual";
+	const newsPool = news && (isDefaultMode || rawProvider === "fast");
+	if (newsPool) {
+		const sources = isHourly(recency) ? ["exa", "tavily"] : ["exa", "parallel", "tavily"];
+		providerList = ["google-news", ...sources.filter((id) => providerList.includes(id))];
+	}
 
 	const defaultNum = providerList.length >= 3 ? 10 : providerList.length === 2 ? 8 : 5;
 	const num = Math.max(1, Math.min(20, Number(options.num) || defaultNum));
 	const maxSnippet = Math.max(100, Math.min(2000, Number(options.maxSnippet) || 600));
-	const recency = normalizeRecency(options.recency);
 	if (!keywordQuery && !domains?.length) {
 		const err = new Error(
 			"Search query has no search words (only -site: exclusions or operators); add the words to search for, e.g. `rust async -site:csdn.net`",
@@ -212,13 +224,14 @@ export async function search(query, options = {}) {
 		throw err;
 	}
 
-	const searchStore = isCacheDisabledByEnv() ? null : options.searchStore || getSearchStore();
-	const cacheKey = searchCacheKey({
+	const searchStore = news || isCacheDisabledByEnv() ? null : options.searchStore || getSearchStore();
+	const cacheKey = searchStore && searchCacheKey({
 		rawProvider,
 		rawQuery: parsedQuery.rawQuery,
 		domains,
 		excludeDomains,
 		recency,
+		sort,
 		num,
 		maxSnippet,
 		config,
@@ -268,7 +281,7 @@ export async function search(query, options = {}) {
 		if (cd) notes.push(`${describeCooldown(activeProviders[0], cd, nowMs)}; trying anyway because it was requested explicitly`);
 	}
 
-	let verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
+	let verticalRoute = isDefaultMode && !news ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
 	if (verticalRoute.exclusive) {
 		const vName = verticalRoute.exclusive;
 		if (isProviderDisabled(vName, config)) {
@@ -296,11 +309,13 @@ export async function search(query, options = {}) {
 		}
 	}
 
-	// Second tier: scarce or paid general sources (Tavily, Baidu, DeepSeek), asked only when the first tier comes up
-	// short. With fewer than two usable first-tier general sources (others disabled or cooling down) they join the
-	// first tier instead, so a thin pool is never left on its own.
+	// 新闻只看窗内去重后的条数，即使主来源只剩一个也按需补查 Tavily。
+	// Regular searches promote scarce or paid sources when fewer than two general sources are usable.
 	let secondTier = [];
-	if (isDefaultMode) {
+	if (newsPool && activeProviders.length > 1) {
+		secondTier = activeProviders.filter((p) => p === "tavily");
+		activeProviders = activeProviders.filter((p) => p !== "tavily");
+	} else if (!news && isDefaultMode) {
 		const isSecond = (p) => !VERTICAL_PROVIDERS.has(p) && isFallbackProvider(p, config);
 		const firstGeneral = activeProviders.filter((p) => !VERTICAL_PROVIDERS.has(p) && !isSecond(p));
 		if (firstGeneral.length >= 2) {
@@ -341,6 +356,8 @@ export async function search(query, options = {}) {
 					domains,
 					excludeDomains,
 					recency,
+					news,
+					now: nowMs,
 					maxSnippet,
 					rawQuery: parsedQuery.rawQuery,
 					signal: poolSignal ? AbortSignal.any([signal, poolSignal]) : signal,
@@ -482,6 +499,9 @@ export async function search(query, options = {}) {
 	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
 	const maxPerHost = singleDomainScoped ? 0 : 2;
 	const rank = {
+		news,
+		sort,
+		now: nowMs,
 		recency,
 		domains,
 		demoteHosts: config.rank?.demoteHosts,
@@ -495,19 +515,17 @@ export async function search(query, options = {}) {
 	const rankFulfilled = (list) =>
 		mergeMultiHits(
 			list.map((sr) => ({ ...sr, hits: postprocessHits(sr.hits, postprocessOpts) })),
-			Number.POSITIVE_INFINITY,
-			{ maxPerHost, rank, preferChinese: CJK_RE.test(parsedQuery.rawQuery) },
+			num,
+			{ maxPerHost, rank, preferChinese: HAN_RE.test(parsedQuery.rawQuery) },
 		);
 
 	// First tier came up short (fewer than min(num, 5) distinct hits, or fewer than 2 sources with hits): ask the
 	// second tier with whatever budget is left. Replayed on a week of real searches this fires on ~1/4 of queries and
 	// keeps ~95% of the top-5 that querying every source would give.
 	if (secondTier.length && !verticalServed) {
-		const sourcesWithHits = fulfilled.filter((r) => postprocessHits(r?.hits, postprocessOpts).length > 0).length;
-		const distinctHits = sourcesWithHits
-			? applyRecencyCutoff(rankFulfilled(fulfilled), recency, num).filter((h) => !h.recencyBackfilled).length
-			: 0;
-		if (distinctHits < Math.min(num, 5) || sourcesWithHits < 2) {
+		const distinctHits = rankFulfilled(fulfilled).filter((h) => !h.recencyBackfilled).length;
+		const tooFewSources = !news && fulfilled.filter((r) => postprocessHits(r?.hits, postprocessOpts).length > 0).length < 2;
+		if (distinctHits < Math.min(num, 5) || tooFewSources) {
 			const res = await runForPool(secondTier, { hardTimeoutMs: remainingBudget() });
 			fulfilled = [...fulfilled, ...res.fulfilled];
 			errors = [...errors, ...res.errors];
@@ -515,7 +533,7 @@ export async function search(query, options = {}) {
 	}
 
 	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
-	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg") && !isProviderDisabled("ddg", config)) {
+	if (fulfilled.length === 0 && !news && isDefaultMode && !activeProviders.includes("ddg") && !isProviderDisabled("ddg", config)) {
 		const fallback = await runForPool(["ddg"]);
 		fulfilled = fallback.fulfilled;
 		errors = [...errors, ...fallback.errors];
@@ -527,9 +545,7 @@ export async function search(query, options = {}) {
 		throw new Error(`All search providers failed: ${errors.join(" | ")}${extra}`);
 	}
 
-	const ranked = rankFulfilled(fulfilled);
-	const hits = applyRecencyCutoff(ranked, recency, num)
-		.slice(0, num)
+	const hits = rankFulfilled(fulfilled)
 		// A loading / bot-check placeholder carries no information; the ranker already pushed such hits down.
 		.map((h) => (isShellText(h.snippet) ? { ...h, snippet: "" } : h));
 	const backfilled = hits.filter((h) => h.recencyBackfilled).length;
@@ -1151,10 +1167,11 @@ export {
 	readEnv,
 } from "./config.mjs";
 export { formatPageFooter, sliceContent } from "./content.mjs";
-export { clampText } from "./http.mjs";
+export { clampText, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
 export { extractByObjective } from "./objective.mjs";
 export { readJsonFile, updateJsonFile, writeJsonFileAtomic } from "./state-file.mjs";
 export { getQuotaReport } from "./usage.mjs";
+export { wire } from "./wire.mjs";
 export {
 	AGENT_TOOLS,
 	FETCH_CONTENT_TOOL,

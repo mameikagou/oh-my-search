@@ -11,10 +11,10 @@ process.env.OMS_NO_UPDATE_CHECK = "1";
 const core = await import("../packages/core/src/index.mjs");
 const { createStore } = await import("../packages/core/src/cache.mjs");
 const q = await import("../packages/core/src/query.mjs");
-const { applyRecencyCutoff, mergeMultiHits, normalizeLocaleMirrorKey, rankCutoffIso, rankHits, urlLocale } = await import(
+const { applyRecencyCutoff, mergeMultiHits, normalizeLocaleMirrorKey, rankHits, urlLocale } = await import(
 	"../packages/core/src/merge.mjs"
 );
-const { normalizeUrlForDedup } = await import("../packages/core/src/http.mjs");
+const { normalizeUrlForDedup, recencyToIsoTimestamp } = await import("../packages/core/src/http.mjs");
 const { xSnowflakeTime, xStatusDateFromUrl, FXTWITTER_TIMEOUT_MS, parseFxTwitterResponse } = await import(
 	"../packages/core/src/providers/fxtwitter.mjs"
 );
@@ -97,7 +97,7 @@ test("Tavily never receives a site:-only query, and path words reach general eng
 		assert.deepEqual(bodies[0].include_domains, ["x.com"]);
 		assert.match(res.hits[0].url, /MinakoOikawa/, "path-prefix match ranks first (tier -1), the other hit is kept");
 		assert.equal(res.hits.length, 2);
-		assert.equal(res.hits[1].publishedAt, "2026-12-01", "Snowflake date filled in");
+		assert.equal(res.hits[1].publishedAt, "2026-12-01T03:00:03.093Z", "Snowflake time filled in");
 		await core.search("site:x.com", { config, provider: "tavily" });
 		assert.equal(bodies[1].query, "x.com");
 		assert.doesNotMatch(bodies[1].query, /site:/);
@@ -167,7 +167,7 @@ async function hedgeCase({ fxMs, fxOk = true, knMs = 10, knOk = true }) {
 test("fxtwitter hedge: fast success → no extra request; fast failure → next step at once", async () => {
 	const fast = await hedgeCase({ fxMs: 5 });
 	assert.equal(fast.res.source, "fxtwitter");
-	assert.equal(fast.res.publishedAt, "2026-12-01");
+	assert.equal(fast.res.publishedAt, "2026-12-01T03:00:03.093Z");
 	assert.deepEqual(fast.calls, ["api.fxtwitter.com"]);
 
 	const fail = await hedgeCase({ fxMs: 5, fxOk: false });
@@ -211,13 +211,13 @@ test("runHedged clears timers, aborts the loser and honors the outer signal", as
 
 test("X Snowflake IDs decode to exact post times", () => {
 	assert.equal(xSnowflakeTime("2127598572006744189"), "2026-12-01T03:00:03.093Z");
-	assert.equal(xStatusDateFromUrl("https://twitter.com/a/status/1593000000000000000"), "2022-11-16");
+	assert.equal(xStatusDateFromUrl("https://twitter.com/a/status/1593000000000000000"), "2022-11-16T21:56:11.165Z");
 	assert.equal(xSnowflakeTime("12345"), "", "pre-Snowflake ids are not decoded");
 	assert.equal(xStatusDateFromUrl("https://example.com/a/status/2127598572006744189"), "");
 	const hits = core.postprocessHits([{ title: "t", url: "https://x.com/a/status/2127598572006744189", snippet: "", publishedAt: "2020-01-01" }], {});
-	assert.equal(hits[0].publishedAt, "2026-12-01", "status ID overrides a provider's crawl/index date");
+	assert.equal(hits[0].publishedAt, "2026-12-01T03:00:03.093Z", "status ID overrides a provider's crawl/index date");
 	const parsed = parseFxTwitterResponse({ tweet: { id: "2127598572006744189", text: "hi", author: { screen_name: "a" } } }, "https://x.com/a/status/2127598572006744189");
-	assert.equal(parsed.publishedAt, "2026-12-01");
+	assert.equal(parsed.publishedAt, "2026-12-01T03:00:03.093Z");
 });
 
 test("stale hits are never lifted above fresh ones by preferHosts or path matches", () => {
@@ -229,7 +229,7 @@ test("stale hits are never lifted above fresh ones by preferHosts or path matche
 	];
 	const order = rankHits(hits, { recency: "week", preferHosts: ["pref.example"], pathFilters: [{ host: "pref.example", pathPrefix: "/old" }] }).map((h) => new URL(h.url).hostname);
 	assert.deepEqual(order, ["fresh.example", "undated.example", "blog.csdn.net", "pref.example"]);
-	assert.equal(rankCutoffIso("day", Date.parse("2026-12-01T12:00:00Z")), "2026-11-30", "local day window = since yesterday");
+	assert.equal(recencyToIsoTimestamp("day", Date.parse("2026-12-01T12:00:00Z")), "2026-11-30T12:00:00.000Z");
 });
 
 test("applyRecencyCutoff drops stale hits when enough fresh ones exist, backfills only near-stale otherwise", () => {

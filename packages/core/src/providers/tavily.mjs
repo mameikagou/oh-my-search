@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag } from "../http.mjs";
+import { fetchText, isHourly, normalizeTimestamp } from "../http.mjs";
 
 const TAVILY_ORIGIN = "https://api.tavily.com";
 
@@ -18,7 +18,7 @@ export function parseTavilySearchResponse(parsed) {
 			title: String(r.title || r.url || "").trim(),
 			url: String(r.url || "").trim(),
 			snippet: String(r.content || "").trim(),
-			publishedAt: normalizeDateTag(r.published_date),
+			publishedAt: normalizeTimestamp(r.published_date),
 			sources: ["tavily"],
 		}))
 		.filter((h) => h.url);
@@ -35,7 +35,11 @@ export async function searchTavily(query, opts) {
 	};
 	if (domains?.length) body.include_domains = domains;
 	if (excludeDomains?.length) body.exclude_domains = excludeDomains;
-	if (recency) body.time_range = recency;
+	if (recency) body.time_range = isHourly(recency) ? "day" : recency;
+	if (opts.news) {
+		body.topic = "news";
+		body.filter_by_published_date = true;
+	}
 
 	const { response, body: raw } = await fetchText(`${TAVILY_ORIGIN}/search`, {
 		method: "POST",

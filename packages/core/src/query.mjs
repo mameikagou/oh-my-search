@@ -8,6 +8,8 @@
 
 import { domainToASCII } from "node:url";
 
+export const HAN_RE = /\p{Script=Han}/u;
+
 // The left boundary also accepts "(" / CJK punctuation so `(site:a.com OR site:b.com)` and
 // `-site:a.com，-site:b.com` are parsed; stop before whitespace, parens, quotes, or CJK/list punctuation
 // (including `。`, which domainToASCII would otherwise treat as a DNS dot separator).

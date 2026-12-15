@@ -4,7 +4,7 @@ import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	buildDomainQuery,
 	fetchText,
-	normalizeDateTag,
+	normalizeTimestamp,
 	parseSseOrJsonRpc,
 	recencyToIsoDate,
 } from "../http.mjs";
@@ -14,7 +14,7 @@ const PARALLEL_MCP_URLS = [
 	"https://mcp.parallel.ai/mcp",
 	"https://search.parallel.ai/mcp",
 ];
-const PARALLEL_REST_SEARCH_URL = "https://api.parallel.ai/v1beta/search";
+const PARALLEL_REST_SEARCH_URL = "https://api.parallel.ai/v1/search";
 const PARALLEL_REST_EXTRACT_URL = "https://api.parallel.ai/v1beta/extract";
 const PARALLEL_BETA_HEADER = "search-extract-2025-10-10";
 
@@ -86,7 +86,6 @@ function restHeaders(apiKey) {
 		accept: "application/json",
 		"content-type": "application/json",
 		"x-api-key": apiKey,
-		"parallel-beta": PARALLEL_BETA_HEADER,
 	};
 }
 
@@ -209,15 +208,17 @@ async function searchParallelRest(query, opts) {
 	const sourcePolicy = {};
 	if (domains?.length) sourcePolicy.include_domains = domains;
 	else if (excludeDomains?.length) sourcePolicy.exclude_domains = excludeDomains;
-	const afterDate = recencyToIsoDate(recency);
+	const afterDate = recencyToIsoDate(recency, opts.now);
 	if (afterDate) sourcePolicy.after_date = afterDate;
 
 	const payload = {
-		objective: query,
+		mode: "fast",
 		search_queries: [query],
-		max_results: num,
-		excerpts: { max_chars_per_result: Math.max(maxSnippet, 1200) },
-		...(Object.keys(sourcePolicy).length ? { source_policy: sourcePolicy } : {}),
+		advanced_settings: {
+			max_results: num,
+			excerpt_settings: { max_chars_per_result: Math.max(maxSnippet, 1200) },
+			...(Object.keys(sourcePolicy).length ? { source_policy: sourcePolicy } : {}),
+		},
 	};
 
 	const { response, body } = await fetchText(PARALLEL_REST_SEARCH_URL, {
@@ -247,7 +248,7 @@ async function fetchParallelRest(url, opts) {
 
 	const { response, body } = await fetchText(PARALLEL_REST_EXTRACT_URL, {
 		method: "POST",
-		headers: restHeaders(config.keys.parallel),
+		headers: { ...restHeaders(config.keys.parallel), "parallel-beta": PARALLEL_BETA_HEADER },
 		body: JSON.stringify(payload),
 		timeoutMs: 18000,
 		signal,
@@ -287,7 +288,7 @@ export async function searchParallel(rawQuery, opts) {
 			snippet: Array.isArray(r.excerpts)
 				? r.excerpts.join("\n\n").trim()
 				: String(r.snippet || "").trim(),
-			publishedAt: normalizeDateTag(r.publish_date),
+			publishedAt: normalizeTimestamp(r.publish_date),
 			sources: ["parallel"],
 		}))
 		.filter((h) => h.url);

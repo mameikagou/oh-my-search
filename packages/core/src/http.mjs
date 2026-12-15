@@ -152,14 +152,20 @@ export async function assertPublicUrl(rawUrl, { lookup } = {}) {
 }
 
 /** Valid recency windows for searches; anything else is rejected instead of being pasted into queries. */
-export const RECENCY_VALUES = Object.freeze(["day", "week", "month", "year"]);
+const RECENCY_HOURS = { "1h": 1, "6h": 6, day: 24, week: 7 * 24, month: 30 * 24, year: 365 * 24 };
+export const RECENCY_VALUES = Object.freeze(Object.keys(RECENCY_HOURS));
+export const SORT_VALUES = Object.freeze(["relevance", "time"]);
+
+export function isHourly(recency) {
+	return RECENCY_HOURS[recency] < 24;
+}
 
 /** Normalize a recency value: undefined/"" → undefined; valid → lowercase; otherwise throws. */
 export function normalizeRecency(raw) {
 	if (raw === undefined || raw === null || raw === "") return undefined;
 	const v = String(raw).trim().toLowerCase();
 	if (!v) return undefined;
-	if (!RECENCY_VALUES.includes(v)) throw new Error(`Invalid recency "${raw}": use day, week, month, or year`);
+	if (!RECENCY_VALUES.includes(v)) throw new Error(`Invalid recency "${raw}": use ${RECENCY_VALUES.join(", ")}`);
 	return v;
 }
 
@@ -323,11 +329,22 @@ export function normalizeUrlForDedup(rawUrl) {
 	}
 }
 
-export function recencyToIsoDate(recency) {
-	const daysMap = { day: 2, week: 7, month: 30, year: 365 };
-	const days = daysMap[recency];
-	if (!days) return undefined;
-	return new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+export function recencyToIsoTimestamp(recency, now = Date.now()) {
+	const hours = RECENCY_HOURS[recency];
+	if (!hours) return undefined;
+	return new Date(now - hours * 3600_000).toISOString();
+}
+
+export function recencyToIsoDate(recency, now) {
+	return recencyToIsoTimestamp(recency, now)?.slice(0, 10);
+}
+
+/** Query hints for providers without a native date filter. */
+export function recencyHint(recency, chinese) {
+	if (!recency) return "";
+	if (chinese) return { "1h": "最近一小时", "6h": "最近六小时", day: "最近一天", week: "最近一周", month: "最近一月", year: "最近一年" }[recency];
+	if (isHourly(recency)) return recency === "1h" ? "past hour" : "past 6 hours";
+	return recency === "day" ? "past 24 hours" : `past ${recency}`;
 }
 
 /** True when `(y, m, d)` is a real calendar date (rejects e.g. 2026-13-45 or 2026-02-31). */
@@ -388,6 +405,8 @@ export function normalizeTimestamp(raw) {
 	}
 	const s = String(raw).trim();
 	if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return normalizeDateTag(s);
+	// 缺少时区时 Date.parse 会使用运行机器的本地时区，不能据此判断小时窗口。
+	if (/^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(s)) return normalizeDateTag(s);
 	if (/\d{1,2}:\d{2}/.test(s)) {
 		const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
 		if (ymd && !isValidYmd(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]))) return "";

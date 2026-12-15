@@ -1,4 +1,4 @@
-import { fetchText, normalizeDateTag } from "../http.mjs";
+import { fetchText, normalizeTimestamp } from "../http.mjs";
 
 const ARXIV_API_URL = "https://export.arxiv.org/api/query";
 
@@ -31,8 +31,8 @@ export function parseArxivAtomXml(xml) {
 		const url = rawId.replace(/^http:\/\//i, "https://");
 		const arxivId = url.match(/\/abs\/([^/?#]+)/)?.[1] || "";
 		const summary = tagValue(entry, "summary").slice(0, 600);
-		const published = normalizeDateTag(tagValue(entry, "published"));
-		const updated = normalizeDateTag(tagValue(entry, "updated"));
+		const published = normalizeTimestamp(tagValue(entry, "published"));
+		const updated = normalizeTimestamp(tagValue(entry, "updated"));
 
 		const authors = [...entry.matchAll(/<author>[\s\S]*?<name>([\s\S]*?)<\/name>[\s\S]*?<\/author>/gi)]
 			.map((m) => decodeXmlEntities(m[1]))

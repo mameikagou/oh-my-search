@@ -429,7 +429,7 @@ test("parseHnResponse normalizes stories and comments with metadata", () => {
 	});
 	assert.equal(hits.length, 2);
 	assert.equal(hits[0].url, "https://news.ycombinator.com/item?id=42001");
-	assert.equal(hits[0].publishedAt, "2026-11-30");
+	assert.equal(hits[0].publishedAt, "2026-11-30T10:00:00.000Z");
 	assert.match(hits[0].snippet, /180 pts · 42 comments · by alice/);
 	assert.match(hits[0].snippet, /Zero-dep & fast/);
 	assert.equal(hits[1].title, "Show HN: free-web");
