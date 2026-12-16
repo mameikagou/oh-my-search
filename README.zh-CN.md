@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.1-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.2-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 个数据源">
@@ -86,6 +86,7 @@ oms search --dangerously-skip-permissions claude code -site:csdn.net
 oms search "Anthropic 最新发布" --recency week --sort time
 oms search "央行利率" --news -r 1h
 oms wire --minutes 15 --filter "美联储|央行"
+oms wire --source wscn-us --minutes 0
 oms w --ticker NVDA,QQQ --lang en -n 10 --json
 
 # 干净抓取 + 本地 BM25 按目标抽取 + 缓存分页翻阅
@@ -110,9 +111,17 @@ oms update --check
 | `oms wire` | 默认显示最近 60 分钟的 30 条财经快讯，时间为 UTC，高优先级快讯带 `[!]` | 每个来源按请求地址缓存 30 秒 |
 | `oms fetch` | 网页正文，长文附下一页的 `--offset` 值 | 每篇正文缓存 10 分钟 |
 
-查突发事件用 `--news -r 1h` 或 `--news -r 6h`，只保留有明确发布时间的报道。更长的时间窗也接受起始日当天只有日期的报道。用 `oms fetch` 打开 Google News 文章时，默认先解析原文地址，成功后翻页复用该地址，失败时直接报错。加 `--raw` 可读取原始响应。
+查突发事件时，`--news` 搭配 `-r 1h`、`-r 6h` 或 `-r 12h`，只保留有明确发布时间的报道。`-r 24h` 等同于 `-r day`。一天及以上的时间窗也接受起始日当天只有日期的报道。使用 `-r 3h` 这类不支持的时间窗时，命令以状态码 2 退出。要搜索这段原文，用 `oms search -- -r 3h`。
 
-`wire` 默认读取 FinancialJuice、TreeofAlpha、金十和华尔街见闻。重复快讯取最早的发布时间。`--lang` 按语言筛选快讯，`--source` 指定的来源被跳过时会提示原因。`--ticker` 按代码筛选这四个来源，并加入 Yahoo Finance 新闻 RSS。配置 `FINNHUB_API_KEY` 后，还会读取 Finnhub 综合新闻或按股票代码查询公司新闻。`--minutes 0` 取消时间限制，范围仍限于各源返回的这一批。`--filter` 用 `|` 分隔多个关键词，命中任意一个即可，忽略大小写。FinancialJuice 免费 RSS 的高优先级快讯可能延迟 1–2 分钟。
+`oms fetch` 打开 Google News 文章时，默认先解析原文地址，成功后翻页复用该地址，失败时直接报错。加 `--raw` 可读取原始响应。
+
+#### 财经快讯
+
+`oms wire` 默认读取 FinancialJuice、TreeofAlpha、金十和华尔街见闻全球频道。华尔街见闻美股频道提供中文快讯，需显式指定 `--source wscn-us`。同时看两个频道用 `--source wscn,wscn-us`。FinancialJuice 免费 RSS 的高优先级快讯可能延迟 1–2 分钟。
+
+- `--minutes 0` 查看各源返回的整批快讯。`--lang` 按语言筛选，`--filter` 用 `|` 分隔多个关键词，命中任意一个即可，忽略大小写。指定的来源被跳过时会提示原因。
+- `--ticker` 按代码筛选综合快讯，并加入 Yahoo Finance 新闻 RSS。配置 `FINNHUB_API_KEY` 或 `finnhubApiKey` 后，还会读取 Finnhub 综合新闻或按代码查询公司新闻。用 `oms providers` 查看密钥配置状态，`oms providers --json` 的对应字段为 `wire.finnhubConfigured`。
+- 有股票代码时，文本将其放在标题前，例如 `[treeofalpha · Reuters] [!] (MU) Earnings released`。重复快讯取最早发布时间。超过 `-n` 限制时，标准错误输出显示已展示条数、去重后总数和已展示快讯的来源计数。同一条快讯来自多个源时，每个源各计一次。`--json` 仅在截断时附带 `total`。
 
 `--no-cache` 跳过本地读取，请求成功后刷新缓存。`OMS_NO_CACHE=1` 同时关闭本地缓存的读写。完整选项见 `oms <子命令> --help`。
 

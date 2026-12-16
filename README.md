@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.1-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.2-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 providers">
@@ -86,6 +86,7 @@ oms search --dangerously-skip-permissions claude code -site:csdn.net
 oms search "Anthropic latest release" --recency week --sort time
 oms search "central bank rates" --news -r 1h
 oms wire --minutes 15 --filter "Fed|ECB"
+oms wire --source wscn-us --minutes 0
 oms w --ticker NVDA,QQQ --lang en -n 10 --json
 
 # Clean Markdown fetch + honest pagination + local BM25 objective extraction
@@ -110,9 +111,17 @@ oms update --check
 | `oms wire` | Up to 30 financial headlines from the last 60 minutes, with UTC timestamps and `[!]` for high priority. | 30 seconds per feed request |
 | `oms fetch` | Page text and a `--offset` value for the next page when available. | 10 minutes per document |
 
-For breaking news, use `--news -r 1h` or `--news -r 6h` to require an exact publication time. Longer windows also accept date-only reports from the cutoff day. By default, `oms fetch` resolves Google News article links and reuses the publisher URL for pagination. If the link cannot be resolved, the command returns an error. Use `--raw` to read the original response.
+For breaking news, use `--news` with `-r 1h`, `-r 6h` or `-r 12h` to require an exact publication time. `-r 24h` is an alias for `-r day`. Daily and longer windows also accept date-only reports from the cutoff day. Unsupported windows such as `-r 3h` exit with code 2. To search for that literal text, use `oms search -- -r 3h`.
 
-`wire` reads FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn. Duplicate headlines keep the earliest publication time. `--lang` filters headlines by language. `--source` reports why any selected feed was skipped. `--ticker` filters these feeds by symbol and adds Yahoo Finance RSS. A `FINNHUB_API_KEY` enables Finnhub general news or company news per ticker. Use `--minutes 0` to search the available batch. `--filter` matches any literal phrase separated by `|`, ignoring case. The free FinancialJuice feed can lag high-priority alerts by 1–2 minutes.
+`oms fetch` resolves Google News article links and reuses the publisher URL for pagination. If the link cannot be resolved, the command returns an error. Use `--raw` to read the original response.
+
+#### Financial headlines
+
+`oms wire` reads FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn's global feed by default. Use `--source wscn-us` for Wallstreetcn's Chinese-language US stock headlines or `--source wscn,wscn-us` for both channels. The US channel requires explicit selection. The free FinancialJuice feed can lag high-priority alerts by 1–2 minutes.
+
+- `--minutes 0` covers the available batch. `--lang` filters by language. `--filter` matches any literal phrase separated by `|`, ignoring case. If a selected feed is skipped, `wire` reports why.
+- `--ticker` filters general feeds by symbol and adds Yahoo Finance RSS. Set `FINNHUB_API_KEY` or `finnhubApiKey` for Finnhub general or company news. Check key configuration with `oms providers` or read `wire.finnhubConfigured` in `oms providers --json`.
+- Text output places the ticker before the title when available, as in `[treeofalpha · Reuters] [!] (MU) Earnings released`. Duplicates keep the earliest time. When results exceed `-n`, stderr shows the number displayed, the total after deduplication and counts by source. A shared headline counts once for each visible source. `--json` includes `total` only when truncated.
 
 `--no-cache` skips local reads and refreshes the cache on success. `OMS_NO_CACHE=1` disables local reads and writes. See `oms <command> --help` for all options.
 

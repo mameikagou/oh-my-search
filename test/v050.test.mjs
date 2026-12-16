@@ -370,8 +370,10 @@ test("wire reports failed sources alongside working feeds in text and JSON", asy
 	await main(["wire", "--source", "jin10", "--num", "1"]);
 	assert.match(out[1], /2026-12-15 15:01:43Z \[jin10\] \[!\] 美联储 维持利率不变/);
 	assert.doesNotMatch(out[1], /NVDA/);
+	assert.deepEqual(warnings, ["[info] showing 1/2 (jin10=1)"]);
+	warnings.length = 0;
 	await main(options);
-	assert.match(warnings[0], /yahoo: HTTP 429/);
+	assert.deepEqual(warnings, ["[warn] yahoo: HTTP 429"]);
 });
 
 test("Finnhub reads the optional key and issues one company request per distinct symbol", async (t) => {

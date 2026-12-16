@@ -85,7 +85,8 @@ function printSearchHelp() {
   --domain <d1,d2>         Only these domains (inline site:example.com also works)
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
   --news                   Search recent news without caching (default day, --sort time)
-  -r, --recency <window>   ${core.RECENCY_VALUES.join(" | ")} (hourly news requires a publication time)
+  -r, --recency <window>   ${core.RECENCY_VALUES.join(" | ")}
+                           24h means day. Hourly news requires an exact publication time.
   --sort <order>           ${core.SORT_VALUES.join(" | ")} (time prioritizes query matches, then newest first)
   --max-snippet <chars>    Snippet length (default 600)
   --no-cache               Search again now instead of reusing the same query's results from the last 5 min
@@ -94,7 +95,7 @@ function printSearchHelp() {
                            (see \`${NAME} providers\`; paid ones such as deepseek only when named or authorized)
 
 Unknown -x/--xxx words are searched literally (e.g. --dangerously-skip-permissions); words after -- always are.
--p / -r only count as flags with a valid value (\`mkdir -p\`, \`grep -r foo\` stay query text).
+\`mkdir -p\` and \`grep -r foo\` stay query text. Unsupported windows like \`-r 3h\` give a usage error.
 Set OMS_DEBUG=1 to print per-source timings to stderr.
 
 Examples:
@@ -107,18 +108,19 @@ Examples:
 function printWireHelp() {
 	console.log(`${NAME} wire [options]   (alias: w)
 
-Read financial headlines directly from the selected feeds, newest first in UTC. [!] marks high priority.
+Read financial headlines newest first in UTC. [!] marks high priority. Tickers appear as (MU) before the title.
 
   --minutes <N>            Last N minutes (default 60, 0 keeps the full batch)
   --lang <en|zh|all>       Filter headlines by language (default all)
   --ticker <SYM1,SYM2>     Match symbols in general feeds and include ticker-specific news
   --filter "A|B"           Match any literal phrase, case-insensitive, across all headlines
-  --source <s1,s2>         Select financialjuice, treeofalpha, jin10, wscn, yahoo or finnhub
-  -n, --num <1-100>        Maximum headlines (default 30)
+  --source <s1,s2>         Select financialjuice, treeofalpha, jin10, wscn, wscn-us, yahoo or finnhub
+  -n, --num <1-100>        Maximum headlines (default 30). Truncated results show counts on stderr.
   --no-cache               Refresh the selected feeds now, skipping the 30-second cache
-  --json                   Machine-readable hits, errors and warnings
+  --json                   Hits, errors, warnings and the total when truncated
 
-Yahoo Finance RSS requires --ticker. Finnhub requires FINNHUB_API_KEY or finnhubApiKey.
+Use --source wscn-us for Wallstreetcn's US stock feed in Chinese. Only explicit selections include it.
+Yahoo Finance RSS requires --ticker. Check Finnhub key configuration with ${NAME} providers.
 
 Examples:
   ${NAME} wire --minutes 15 --filter "Fed|利率"
@@ -151,7 +153,7 @@ ${NAME} providers enable <id...> [--json]
 
 Lists every source with its status (on / on-demand / fallback / off / disabled / cooldown), whether
 it is in the default search pool, search/fetch capability, env var, free quota and signup page.
-Paid sources are marked.
+Paid sources are marked. The separate wire section shows whether a Finnhub key is configured.
 
 Disabling a source saves it to \`disabledProviders\` in ${getConfigPath()} (preserving existing keys,
 mode 0600) so auto search, vertical routing, and fetch skip it. \`enable\` re-enables it and clears
@@ -318,8 +320,8 @@ async function cmdSearch(argv) {
 	const query = pos.join(" ").trim();
 	const num = flags["-n"] ?? flags["--num"];
 	const maxSnippet = Math.max(100, Math.min(2000, Number(flags["--max-snippet"] ?? 600) || 600));
-	const recency = flags["--recency"] ? String(flags["--recency"]).toLowerCase() : undefined;
-	if (recency && !core.RECENCY_VALUES.includes(recency)) {
+	const recency = flags["--recency"]?.toLowerCase();
+	if (recency && recency !== "24h" && !core.RECENCY_VALUES.includes(recency)) {
 		usageError(`Invalid --recency "${recency}" (use ${core.RECENCY_VALUES.join(", ")})`);
 	}
 	const sort = flags["--sort"]?.toLowerCase();
@@ -363,10 +365,11 @@ async function cmdWire(argv) {
 	if (error) usageError(error);
 	if (help) return printWireHelp();
 	if (pos.length) usageError("wire takes options only. Use --filter for keywords.");
+	const minutes = Number(flags["--minutes"] ?? 60);
 	let result;
 	try {
 		result = await wire({
-			minutes: flags["--minutes"] === undefined ? undefined : Number(flags["--minutes"]),
+			minutes,
 			lang: flags["--lang"], ticker: flags["--ticker"], filter: flags["--filter"], source: flags["--source"],
 			num: flags["--num"] === undefined ? undefined : Number(flags["--num"]),
 			noCache: Boolean(flags["--no-cache"]),
@@ -379,9 +382,16 @@ async function cmdWire(argv) {
 	const lines = result.hits.map((hit) => {
 		const time = hit.publishedAt.slice(0, 19).replace("T", " ");
 		const source = hit.sources.join("+") + (hit.origin ? ` · ${hit.origin}` : "");
-		return `${time}Z [${source}] ${hit.important ? "[!] " : ""}${hit.title}${hit.url ? `\n  ${hit.url}` : ""}`;
+		const ticker = hit.ticker ? `(${hit.ticker}) ` : "";
+		return `${time}Z [${source}] ${hit.important ? "[!] " : ""}${ticker}${hit.title}${hit.url ? `\n  ${hit.url}` : ""}`;
 	});
-	console.log(lines.join("\n") || "(no results)");
+	console.log(lines.join("\n") || (minutes ? `(no results within ${minutes}m; try --minutes 0)` : "(no results)"));
+	if (result.total) {
+		const counts = {};
+		for (const source of result.hits.flatMap((hit) => hit.sources)) counts[source] = (counts[source] || 0) + 1;
+		const summary = Object.entries(counts).map(([name, count]) => `${name}=${count}`).join(", ");
+		console.error(`[info] showing ${lines.length}/${result.total} (${summary})`);
+	}
 	const warnings = [...(result.warnings || []), ...result.errors];
 	if (warnings.length) console.error(`[warn] ${warnings.join(" | ")}`);
 }
@@ -466,8 +476,9 @@ function cmdProviders(argv) {
 
 	const config = loadConfig();
 	const rows = getProviderStatuses(config);
+	const finnhubConfigured = Boolean(config.keys.finnhub);
 	if (flags["--json"]) {
-		console.log(JSON.stringify({ configPath: getConfigPath(), providers: rows }, null, 2));
+		console.log(JSON.stringify({ configPath: getConfigPath(), providers: rows, wire: { finnhubConfigured } }, null, 2));
 		return;
 	}
 
@@ -489,6 +500,7 @@ function cmdProviders(argv) {
 		console.log("  (scarce or paid quota). Change the list with `fallbackProviders` in the config file ([] = always ask).");
 	}
 
+	console.log(`\nWire feeds: finnhub ${finnhubConfigured ? "configured" : "not configured"} (FINNHUB_API_KEY / finnhubApiKey)`);
 	const disabledRows = rows.filter((r) => r.disabled);
 	if (disabledRows.length) {
 		console.log(`\nDisabled in config: ${disabledRows.map((r) => r.id).join(", ")}`);

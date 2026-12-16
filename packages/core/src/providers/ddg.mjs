@@ -1,16 +1,13 @@
 import { parseDdgHtml } from "../html.mjs";
-import { appendExcludeSites, buildDomainQuery, fetchText, USER_AGENT } from "../http.mjs";
+import { appendExcludeSites, buildDomainQuery, fetchText, isHourly, USER_AGENT } from "../http.mjs";
 
 const DDG_SEARCH_URL = "https://html.duckduckgo.com/html/";
-const RECENCY_TO_DF = { "1h": "d", "6h": "d", day: "d", week: "w", month: "m", year: "y" };
 
 export async function searchDdg(query, opts) {
 	const { num = 8, domains, excludeDomains, recency, signal } = opts;
 	const url = new URL(DDG_SEARCH_URL);
 	url.searchParams.set("q", appendExcludeSites(buildDomainQuery(query, domains), excludeDomains));
-	if (recency && RECENCY_TO_DF[recency]) {
-		url.searchParams.set("df", RECENCY_TO_DF[recency]);
-	}
+	if (recency) url.searchParams.set("df", isHourly(recency) ? "d" : recency[0]);
 
 	const { response, body } = await fetchText(url.href, {
 		method: "GET",

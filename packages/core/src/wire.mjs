@@ -22,6 +22,7 @@ function wireRequests({ lang, source, ticker, key, minutes }) {
 	const symbols = String(ticker).toUpperCase().split(",").map((s) => s.trim()).filter(Boolean);
 	const tickers = [...new Set(symbols.map(normalizeTicker))];
 	const yahoo = [...new Set(symbols.map(yahooSymbol))].map(encodeURIComponent).join(",");
+	const wscn = (channel) => ({ lang: "zh", url: `https://api-one-wscn.awtmt.com/apiv1/content/lives?channel=${channel}&limit=40` });
 	const feeds = {
 		financialjuice: { lang: "en", url: "https://www.financialjuice.com/feed.ashx?xy=rss" },
 		treeofalpha: { url: "https://news.treeofalpha.com/api/news?limit=200" },
@@ -29,13 +30,14 @@ function wireRequests({ lang, source, ticker, key, minutes }) {
 			lang: "zh", url: "https://flash-api.jin10.com/get_flash_list?channel=-8200",
 			headers: { "x-app-id": "bVBF4FyRTn5NJF5n", "x-version": "1.0.0" },
 		},
-		wscn: { lang: "zh", url: "https://api-one-wscn.awtmt.com/apiv1/content/lives?channel=global-channel&limit=40" },
+		wscn: wscn("global-channel"),
 		yahoo: {
 			lang: "en", url: `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${yahoo}&region=US&lang=en-US`,
 			headers: { "user-agent": `oh-my-search/${CORE_VERSION}` },
 		},
 		finnhub: { lang: "en", url: "https://finnhub.io/api/v1/news?category=general", headers: { "X-Finnhub-Token": key } },
 	};
+	if (source) feeds["wscn-us"] = wscn("us-stock-channel");
 	const names = source ? String(source).toLowerCase().split(",").map((s) => s.trim()).filter(Boolean) : Object.keys(feeds);
 	const requests = [];
 	const warnings = [];
@@ -85,7 +87,7 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 			url: row.data.source_link || (row.id && `https://flash.jin10.com/detail/${row.id}`),
 		}));
 	}
-	if (name === "wscn") {
+	if (name === "wscn" || name === "wscn-us") {
 		return json.data.items.map((row) => {
 			const body = cleanSnippet(row.content_text || row.content);
 			let title = cleanSnippet(row.title);
@@ -190,5 +192,6 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 			});
 		}
 	}
-	return { hits: mergeWire(hits).slice(0, num), errors, ...(warnings.length && { warnings }) };
+	const merged = mergeWire(hits);
+	return { hits: merged.slice(0, num), errors, ...(warnings.length && { warnings }), ...(merged.length > num && { total: merged.length }) };
 }

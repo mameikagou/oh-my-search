@@ -152,7 +152,7 @@ export async function assertPublicUrl(rawUrl, { lookup } = {}) {
 }
 
 /** Valid recency windows for searches; anything else is rejected instead of being pasted into queries. */
-const RECENCY_HOURS = { "1h": 1, "6h": 6, day: 24, week: 7 * 24, month: 30 * 24, year: 365 * 24 };
+const RECENCY_HOURS = { "1h": 1, "6h": 6, "12h": 12, day: 24, week: 7 * 24, month: 30 * 24, year: 365 * 24 };
 export const RECENCY_VALUES = Object.freeze(Object.keys(RECENCY_HOURS));
 export const SORT_VALUES = Object.freeze(["relevance", "time"]);
 
@@ -160,11 +160,10 @@ export function isHourly(recency) {
 	return RECENCY_HOURS[recency] < 24;
 }
 
-/** Normalize a recency value: undefined/"" → undefined; valid → lowercase; otherwise throws. */
 export function normalizeRecency(raw) {
-	if (raw === undefined || raw === null || raw === "") return undefined;
-	const v = String(raw).trim().toLowerCase();
+	const v = String(raw ?? "").trim().toLowerCase();
 	if (!v) return undefined;
+	if (v === "24h") return "day";
 	if (!RECENCY_VALUES.includes(v)) throw new Error(`Invalid recency "${raw}": use ${RECENCY_VALUES.join(", ")}`);
 	return v;
 }
@@ -360,8 +359,8 @@ export function recencyToIsoDate(recency, now) {
 /** Query hints for providers without a native date filter. */
 export function recencyHint(recency, chinese) {
 	if (!recency) return "";
-	if (chinese) return { "1h": "最近一小时", "6h": "最近六小时", day: "最近一天", week: "最近一周", month: "最近一月", year: "最近一年" }[recency];
-	if (isHourly(recency)) return recency === "1h" ? "past hour" : "past 6 hours";
+	if (chinese) return { "1h": "最近一小时", "6h": "最近六小时", "12h": "最近十二小时", day: "最近一天", week: "最近一周", month: "最近一月", year: "最近一年" }[recency];
+	if (isHourly(recency)) return recency === "1h" ? "past hour" : `past ${RECENCY_HOURS[recency]} hours`;
 	return recency === "day" ? "past 24 hours" : `past ${recency}`;
 }
 

@@ -2,7 +2,7 @@ import { parseAttrs, parseRssItems, startTagRe } from "../html.mjs";
 import { appendExcludeSites, assertPublicUrl, buildDomainQuery, fetchText, fetchTextGuarded, isHttpUrl, normalizeTimestamp, USER_AGENT } from "../http.mjs";
 import { HAN_RE, normalizeHost } from "../query.mjs";
 
-const WHEN = { "1h": "1h", "6h": "6h", day: "1d", week: "7d", month: "30d", year: "365d" };
+const WHEN = { day: "1d", week: "7d", month: "30d", year: "365d" };
 
 export const GOOGLE_NEWS_ARTICLE = /^https:\/\/news\.google\.com\/(?:rss\/)?articles\/[\w-]+(?:[?#]|$)/;
 
@@ -73,7 +73,7 @@ export function parseGoogleNewsRss(xml) {
 export async function searchGoogleNews(query, { domains, excludeDomains, recency, num = 5, signal }) {
 	const url = new URL("https://news.google.com/rss/search");
 	const scoped = appendExcludeSites(buildDomainQuery(query, domains), excludeDomains);
-	const q = recency ? `${scoped} when:${WHEN[recency]}` : scoped;
+	const q = recency ? `${scoped} when:${WHEN[recency] ?? recency}` : scoped;
 	const locale = HAN_RE.test(query)
 		? { hl: "zh-CN", gl: "CN", ceid: "CN:zh-Hans" }
 		: { hl: "en-US", gl: "US", ceid: "US:en" };

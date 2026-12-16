@@ -237,12 +237,13 @@ test("Empty keyword query (only -site:) is a clear input error, never an empty u
 	assert.match(r.stderr, /no search words/);
 });
 
-test("recency is validated in core and agent tools (no '24h' leaking into upstream queries)", async () => {
+test("core and agent tools reject unsupported recency windows before searching", async () => {
 	assert.equal(httpMod.normalizeRecency("WEEK"), "week");
 	assert.equal(httpMod.normalizeRecency(undefined), undefined);
-	assert.throws(() => httpMod.normalizeRecency("24h"), /Invalid recency/);
-	await assert.rejects(core.search("hello", { config: BASE_CONFIG, provider: "keenable", recency: "24h" }), /Invalid recency/);
-	await assert.rejects(agentTools.runWebSearch({ query: "hello", recencyFilter: "24h" }, { deps: { search: async () => ({ hits: [] }) } }), agentTools.ToolInputError);
+	assert.equal(httpMod.normalizeRecency("24h"), "day");
+	assert.throws(() => httpMod.normalizeRecency("48h"), /Invalid recency/);
+	await assert.rejects(core.search("hello", { config: BASE_CONFIG, provider: "keenable", recency: "48h" }), /Invalid recency/);
+	await assert.rejects(agentTools.runWebSearch({ query: "hello", recencyFilter: "48h" }, { deps: { search: async () => ({ hits: [] }) } }), agentTools.ToolInputError);
 });
 
 // ---------------------------------------------------------------- providers

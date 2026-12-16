@@ -14,8 +14,7 @@ export const SEARCH_SPEC = {
 	boolFlags: ["--json", "--no-cache", "--news"],
 	integerFlags: ["-n", "--num", "--max-snippet"],
 	listFlags: ["--domain", "--exclude-domain"],
-	// Value-driven short aliases: in lenient mode they only count as flags when the value is valid
-	// (`-p exa`, `-r week`), so `mkdir -p foo`, `ssh -p 22`, `grep -r foo` stay query text.
+	// Keep command examples like `mkdir -p foo` and `grep -r foo` as query text; let search validate window-like values.
 	shortAliases: { "-p": "--provider", "-r": "--recency" },
 };
 
@@ -37,7 +36,7 @@ export const FETCH_SPEC = {
 };
 
 const DEFAULT_ACCEPT = {
-	"--recency": (v) => core.RECENCY_VALUES.includes(String(v).toLowerCase()),
+	"--recency": (v) => core.RECENCY_VALUES.includes(v.toLowerCase()) || /^\d+[hdwmy]$/i.test(v),
 };
 
 function shortFlagList(spec) {
