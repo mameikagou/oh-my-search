@@ -64,7 +64,7 @@ export const WEB_SEARCH_TOOL = {
 			},
 			news: {
 				type: "boolean",
-				description: "Search recent news without caching. Defaults to the last day, newest first.",
+				description: "Search recent news without caching. Defaults to the last day with time sorting.",
 			},
 			recencyFilter: {
 				type: "string",
@@ -74,7 +74,7 @@ export const WEB_SEARCH_TOOL = {
 			sort: {
 				type: "string",
 				enum: SORT_VALUES,
-				description: "Order by relevance or newest first (time).",
+				description: "Order by relevance or time. Time prioritizes matches in titles or snippets, then sorts each group newest first.",
 			},
 			includeContent: {
 				type: "boolean",

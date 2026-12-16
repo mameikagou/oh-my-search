@@ -12,18 +12,20 @@ Use `oh-my-search` (short alias: `oms`) for fast multi-source web search and cle
 ```bash
 oms search "<query>"                 # keyless multi-source search, consensus-first
 oms search "<query>" --news -r 1h    # breaking news with UTC publication times
-oms wire --minutes 15 --filter "Fed|利率" # financial headlines matching either phrase
+oms wire --minutes 15 --filter "Fed|利率" # headlines matching either phrase
+oms wire --no-cache                  # refresh selected feeds immediately
 oms w --ticker NVDA,QQQ --lang en -n 10 --json
-oms search "<query>" --sort time     # newest results first across regular sources
+oms search "<query>" --sort time     # prioritize matches in titles or snippets, newest first within each group
 oms search <words> -site:csdn.net    # site: restricts / -site: excludes; flags & error codes work unquoted
 oms search "site:x.com/<handle> <topic>"  # short focused words beat long boolean OR chains
 oms fetch "<url>"                    # clean Markdown; footer shows total length + next --offset
 oms fetch "<url>" --offset <n>       # continue a long page (served from a 10-minute local cache)
 oms fetch "<url>" --objective "<q>"  # relevant passages only (remote or local zero-dep BM25; output says if not applied)
-oms providers                        # active providers, quotas, env var names, signup links
+oms providers                        # status and search tiers for 17 search and fetch providers
 oms providers disable <id>           # manually exclude a source from automatic routing
 oms providers enable <id>            # re-enable a provider and clear its cooldown
-oms quota                            # each key's usage this period + projected run-out day
+oms quota                            # usage by key and projected run-out dates
+oms quota --offline                  # successful calls from this machine, excluding cache hits
 oms update --check                   # check for newer releases on GitHub
 ```
 
@@ -31,7 +33,9 @@ Flags and settings live in the CLI, not here — don't guess them from memory: *
 
 ## Financial headlines
 
-`oms wire` reads the latest batch directly from FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn. By default it shows up to 30 headlines from the last 60 minutes, newest first in UTC. `[!]` marks high priority. Use `--minutes 0` for the full available batch, `--lang zh` for Chinese feeds or `--source financialjuice,treeofalpha` to select feeds.
+`oms wire` combines FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn. By default it shows up to 30 headlines from the last 60 minutes, newest first in UTC. `[!]` marks high priority. TreeofAlpha skips repeats and old items and marks scores of 5 or higher. Duplicate headlines keep the earliest publication time. Use `--minutes 0` for the available batch, `--lang zh` for Chinese headlines or `--source financialjuice,treeofalpha` to select feeds.
+
+Each feed request is cached for 30 seconds. Time windows and keyword filters apply on each run. Use `--no-cache` to refresh the selected feeds immediately.
 
 `--ticker` filters general feeds by symbol and adds Yahoo Finance news RSS. Set `FINNHUB_API_KEY` or `finnhubApiKey` to include Finnhub general news or one company news request per ticker. With `--minutes 0`, Finnhub company news covers yesterday and today in UTC. `--filter` matches any of the quoted `|`-separated phrases literally, ignoring case, across all sources.
 
@@ -44,7 +48,8 @@ High-priority FinancialJuice headlines may reach the free RSS feed 1–2 minutes
 - **Trust the pagination footer.** `[oh-my-search: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
 - **Breaking news** uses `--news` (`news: true` in tools). It bypasses the search cache and defaults to `--recency day --sort time`. Use `-r 1h` or `-r 6h` for reports with a precise publication time. Longer windows also accept date-only reports from the cutoff day. Use `--sort relevance` for consensus ranking.
 - **Time-sensitive questions** can use `--recency 1h|6h|day|week|month|year`. Check publication, update and crawl times separately. Verify prices and availability with `oms fetch <url> --no-cache`.
-- **Repeated regular searches** use a 5-minute local cache. Pass `--no-cache` (`noCache: true` in tools) for fresh results.
+- **Google News articles** can be passed directly to `oms fetch`. By default it resolves the publisher URL and reuses it for `--offset`. If resolution fails, it stops before calling any readers. Use `--raw` for the original response.
+- **Repeated regular searches** use a 5-minute local cache. `--no-cache` (`noCache: true` in tools) bypasses local reads and refreshes successful results. `OMS_NO_CACHE=1` disables local cache reads and writes for search, fetch and wire.
 - **GitHub API quota:** anonymous is 60 req/h (`ETag 304` hits cost 0 quota). `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `OMS_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.
 
 ## Optional free keys (proactive onboarding)

@@ -87,8 +87,8 @@ test("Parallel keyed Extract API gets fetch_policy (max_age 600, no cache fallba
 		const config = { ...BASE_CONFIG, keys: { parallel: "pk-test" } };
 		await fetchParallel("https://a.example/x", { config });
 		await fetchParallel("https://a.example/x", { config, noCache: true });
-		assert.equal(bodies[0].fetch_policy, undefined);
-		assert.deepEqual(bodies[1].fetch_policy, { max_age_seconds: 600, disable_cache_fallback: true });
+		assert.equal(bodies[0].advanced_settings.fetch_policy, undefined);
+		assert.deepEqual(bodies[1].advanced_settings.fetch_policy, { max_age_seconds: 600, disable_cache_fallback: true });
 		assert.equal(PARALLEL_MIN_MAX_AGE_SECONDS, 600, "API floor; 0 would be rejected with 422");
 	} finally {
 		mock.restore();

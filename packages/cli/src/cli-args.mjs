@@ -22,7 +22,7 @@ export const SEARCH_SPEC = {
 export const WIRE_SPEC = {
 	lenient: false,
 	valueFlags: ["--minutes", "--lang", "--ticker", "--filter", "--source", "--num"],
-	boolFlags: ["--json"],
+	boolFlags: ["--json", "--no-cache"],
 	integerFlags: ["--minutes", "--num"],
 	listFlags: ["--ticker", "--source"],
 	shortAliases: { "-n": "--num" },

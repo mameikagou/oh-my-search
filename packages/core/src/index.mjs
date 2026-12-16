@@ -13,7 +13,7 @@ import {
 import { canonicalCacheUrl, getPageStore, getSearchStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
-import { assertHttpUrl, assertPublicUrl, fetchText, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, USER_AGENT } from "./http.mjs";
+import { assertHttpUrl, assertPublicUrl, fetchTextGuarded, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, USER_AGENT } from "./http.mjs";
 import {
 	classifyProviderFailureDetail,
 	clearProviderHealth,
@@ -45,7 +45,7 @@ import {
 } from "./providers/fxtwitter.mjs";
 import { extractGithubScope, searchGithub } from "./providers/github.mjs";
 import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
-import { searchGoogleNews } from "./providers/google-news.mjs";
+import { GOOGLE_NEWS_ARTICLE, resolveGoogleNews, searchGoogleNews } from "./providers/google-news.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
 import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
@@ -507,7 +507,7 @@ export async function search(query, options = {}) {
 		demoteHosts: config.rank?.demoteHosts,
 		preferHosts: config.rank?.preferHosts,
 		pathFilters: parsedQuery.pathFilters,
-		query: parsedQuery.rawQuery,
+		query: parsedQuery.cleanQuery,
 	};
 	// Every exit path (single-source fast path included) goes through the same cleanup, and always through
 	// mergeMultiHits so mirror folding (Discourse ?tl= / floor links), title-fingerprint dedup, http->https upgrades,
@@ -578,24 +578,6 @@ function looksBinaryBody(body) {
 	let bad = 0;
 	for (const ch of head) if (ch === "\uFFFD") bad += 1;
 	return bad / head.length > 0.02;
-}
-
-const MAX_REDIRECTS = 8;
-
-/** fetchText that re-checks every redirect hop against the private-network guard (manual redirects). */
-async function fetchTextGuarded(href, init, allowPrivateNetwork) {
-	if (allowPrivateNetwork) return fetchText(href, { ...init, redirect: "follow" });
-	let current = await assertPublicUrl(href);
-	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-		const res = await fetchText(current, { ...init, redirect: "manual" });
-		const location = res.response.headers.get("location");
-		if (![301, 302, 303, 307, 308].includes(res.response.status) || !location) {
-			// Response.url is empty for manual fetches; keep the URL we actually ended on.
-			return { ...res, finalUrl: current };
-		}
-		current = await assertPublicUrl(new URL(location, current).href);
-	}
-	throw new Error(`too many redirects (>${MAX_REDIRECTS})`);
 }
 
 async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, allowPrivateNetwork = true } = {}) {
@@ -883,11 +865,16 @@ export async function fetchPage(url, options = {}) {
 		);
 	}
 
-	const href = assertHttpUrl(url);
-	// allowPrivateNetwork: false (MCP default) refuses loopback/LAN/metadata hosts before the cache is even consulted,
-	// because the on-disk cache is shared with the CLI, which may legitimately read intranet pages.
-	const allowPrivateNetwork = options.allowPrivateNetwork !== false;
-	if (!allowPrivateNetwork) await assertPublicUrl(href);
+	const original = assertHttpUrl(url);
+	const store = options.store || getPageStore();
+	const googleNews = !raw && GOOGLE_NEWS_ARTICLE.test(original);
+	// 先校验再读共享缓存，以免 MCP 读到 CLI 缓存的内网页面。新闻链接的目标和各次重定向也必须是公网地址。
+	const allowPrivateNetwork = !googleNews && options.allowPrivateNetwork !== false;
+	if (!allowPrivateNetwork) await assertPublicUrl(original);
+	const href = googleNews ? await resolveGoogleNews(original, { store, bypassRead, signal }) : original;
+	if (googleNews && mode === "auto" && href === original) {
+		throw new Error("Could not resolve the publisher URL for this Google News article");
+	}
 	const githubRoute = parseGithubUrl(href);
 	const chain = resolveFetchChain(mode, href, {
 		objective: offset === 0 ? objective : undefined,
@@ -908,7 +895,6 @@ export async function fetchPage(url, options = {}) {
 			if (cd) explicitWarnings.push(`${describeCooldown(mode, cd, nowMs)}; trying anyway because it was requested explicitly`);
 		}
 	}
-	const store = options.store || getPageStore();
 	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
 
 	// Objective: a cached full copy (or any full document a step returns, e.g. GitHub/local/jina) is answered by the

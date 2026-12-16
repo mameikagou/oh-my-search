@@ -77,7 +77,7 @@ function closeTagRe(name) {
 	return re;
 }
 
-function startTagRe(names) {
+export function startTagRe(names) {
 	return new RegExp(`<(${names})(?=[\\s/>])(${ATTRS})>`, "gi");
 }
 
@@ -229,7 +229,7 @@ function stripCommentsAndRawText(html) {
 }
 
 /** Parse an attribute string into a Map (lower-case names, first occurrence wins). Values can't be mistaken for names. */
-function parseAttrs(attrs) {
+export function parseAttrs(attrs) {
 	const map = new Map();
 	const re = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/g;
 	for (const m of String(attrs || "").matchAll(re)) {
@@ -244,13 +244,15 @@ function attrValue(attrs, name) {
 }
 
 export function parseRssItems(xml) {
+	// CDATA 内的标签是正文。先保护尖括号，再按字段解码相邻片段和普通文本。
+	xml = xml.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, text) => text.replaceAll("<", "&lt;"));
 	return outerElements(xml, "item").map((item) => {
 		const block = xml.slice(item.innerStart, item.innerEnd);
 		const fields = {};
 		for (const field of outerElements(block, "title|link|pubDate|source")) {
 			const text = block.slice(field.innerStart, field.innerEnd).trim();
-			fields[field.name] = text.startsWith("<![CDATA[") ? text.slice(9, -3) : decodeHtmlEntities(text);
-			if (field.name === "source") fields.sourceUrl = attrValue(block.slice(field.start, field.innerStart), "url");
+			fields[field.name] = decodeHtmlEntities(text);
+			if (field.name === "source") fields.sourceUrl = decodeHtmlEntities(attrValue(block.slice(field.start, field.innerStart), "url"));
 		}
 		return fields;
 	});

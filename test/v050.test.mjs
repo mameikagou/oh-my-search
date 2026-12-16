@@ -10,7 +10,8 @@ import { normalizeTimestamp, recencyToIsoDate, recencyToIsoTimestamp } from "../
 import { resolveProviderList, runWebSearch, search, WEB_SEARCH_TOOL, wire } from "../packages/core/src/index.mjs";
 import { applyRecencyCutoff, mergeMultiHits } from "../packages/core/src/merge.mjs";
 import { parseGoogleNewsRss } from "../packages/core/src/providers/google-news.mjs";
-import { fetchParallel, searchParallel } from "../packages/core/src/providers/parallel.mjs";
+import { searchParallel } from "../packages/core/src/providers/parallel.mjs";
+import { wireStore } from "../packages/core/src/wire.mjs";
 
 const now = Date.parse("2026-12-15T15:04:05Z");
 const config = { keys: { exa: "exa-test", parallel: "parallel-test", tavily: "tavily-test" } };
@@ -34,6 +35,7 @@ test.beforeEach((t) => {
 	process.env.OMS_CONFIG = path.join(dir, "config.json");
 	process.env.OMS_NO_UPDATE_CHECK = "1";
 	delete process.env.FINNHUB_API_KEY;
+	wireStore.clearMemory();
 	t.mock.method(Date, "now", () => now);
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 });
@@ -69,7 +71,7 @@ test("regular time sorting filters the whole candidate list before taking the re
 	assert.deepEqual(ranked.map((hit) => hit.url), [hits[2].url, hits[1].url]);
 });
 
-test("Parallel keyed search uses GA fast settings, Extract keeps the beta contract, anonymous search stays on MCP", async (t) => {
+test("Parallel keyed search uses GA fast settings, anonymous search stays on MCP", async (t) => {
 	const calls = [];
 	const row = { title: "Markets", url: "https://a.test/markets", excerpts: ["Rates", "Prices"], publish_date: "2026-12-14" };
 	t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -91,15 +93,11 @@ test("Parallel keyed search uses GA fast settings, Extract keeps the beta contra
 			source_policy: { include_domains: ["a.test"], after_date: "2026-12-14" },
 		},
 	});
-	await fetchParallel(row.url, { config, objective: "rates", noCache: true });
-	assert.equal(calls[1].url, "https://api.parallel.ai/v1beta/extract");
-	assert.equal(calls[1].headers.get("parallel-beta"), "search-extract-2025-10-10");
-	assert.equal(calls[1].body.fetch_policy.max_age_seconds, 600);
 	const anon = await searchParallel("markets", { config: { keys: {} } });
 	assert.deepEqual(anon.hits, result.hits);
-	assert.equal(calls[2].url, "https://mcp.parallel.ai/mcp");
-	assert.equal(calls[3].headers.get("mcp-session-id"), "test-session");
-	assert.deepEqual(calls[3].body.params, { name: "web_search", arguments: { objective: "markets", search_queries: ["markets"] } });
+	assert.equal(calls[1].url, "https://mcp.parallel.ai/mcp");
+	assert.equal(calls[2].headers.get("mcp-session-id"), "test-session");
+	assert.deepEqual(calls[2].body.params, { name: "web_search", arguments: { objective: "markets", search_queries: ["markets"] } });
 });
 
 test("Google News preserves redirect URLs, scopes by publisher, and chooses a deterministic locale", async (t) => {
@@ -120,7 +118,7 @@ test("Google News preserves redirect URLs, scopes by publisher, and chooses a de
 	assert.deepEqual(requests[1], { q: "利率 -site:reuters.com when:6h", hl: "zh-CN", gl: "CN", ceid: "CN:zh-Hans" });
 	assert.deepEqual(cn.hits.map((h) => h.publisherHost), ["apnews.com", "cnbc.com"]);
 	const mixed = await search("markets", { ...opts, news: true, num: 3 });
-	assert.deepEqual(mixed.hits.map((h) => h.publisherHost), ["reuters.com", "reuters.com", "apnews.com"]);
+	assert.deepEqual(mixed.hits.map((h) => h.publisherHost), ["cnbc.com", "reuters.com", "reuters.com"]);
 });
 
 test("publisher and title join the original URL, snippet and RSS time in either order", () => {
@@ -196,7 +194,7 @@ test("daily news includes Parallel and defaults to newest first, with an explici
 		calls.push([hostname, init.body ? JSON.parse(init.body) : searchParams.get("q")]);
 		if (hostname === "news.google.com") return new Response(rss);
 		if (hostname === "api.parallel.ai") return Response.json({ results: [{ url: "https://rates.test/older", publish_date: "2026-12-14" }] });
-		return Response.json({ results: [{ ...original, publishedDate: "2026-12-15" }, { url: "https://rates.test/latest", publishedDate: "2026-12-15T15:02:24Z" }] });
+		return Response.json({ results: [{ ...original, publishedDate: "2026-12-15" }, { title: "Trade update", url: "https://rates.test/latest", publishedDate: "2026-12-15T15:02:24Z" }] });
 	});
 	const opts = { config, news: true };
 	const recent = await search("trade", opts);
@@ -277,7 +275,7 @@ test("wire reads four feeds in parallel, keeps the exact cutoff and converts loc
 		calls.push(hostname);
 		if (hostname === "www.financialjuice.com") return new Response(juice);
 		if (hostname === "news.treeofalpha.com") return Response.json([
-			{ time: now + 1, title: "Future timestamp" },
+			{ time: now + 60_001, title: "Future timestamp" },
 			{ time: now - 125, title: "Central bank statement", source: "Terminal", url: "https://news.test/statement" },
 		]);
 		if (hostname === "flash-api.jin10.com") {
@@ -292,6 +290,7 @@ test("wire reads four feeds in parallel, keeps the exact cutoff and converts loc
 		throw new Error(`unexpected ${hostname}`);
 	});
 	const pending = wire();
+	await Promise.resolve();
 	assert.deepEqual(calls, ["www.financialjuice.com", "news.treeofalpha.com", "flash-api.jin10.com", "api-one-wscn.awtmt.com"]);
 	const { hits, errors } = await pending;
 	assert.deepEqual(errors, []);
@@ -305,10 +304,10 @@ test("wire reads four feeds in parallel, keeps the exact cutoff and converts loc
 	assert.equal(hits[2].url, flash.data.source_link);
 	calls.length = 0;
 	assert.equal((await wire({ lang: "zh", minutes: 2 })).hits.length, 1);
-	assert.deepEqual(calls, ["flash-api.jin10.com", "api-one-wscn.awtmt.com"]);
+	assert.deepEqual(calls, []);
 });
 
-test("wire keeps the newest duplicate, combines sources and links, and distinguishes signed numbers", async (t) => {
+test("wire keeps the earliest duplicate, combines sources and links, and distinguishes signed numbers", async (t) => {
 	t.mock.method(globalThis, "fetch", async (url) => {
 		if (new URL(url).hostname === "www.financialjuice.com") return new Response(juice);
 		if (new URL(url).hostname === "flash-api.jin10.com") return Response.json({ data: [flash] });
@@ -320,11 +319,12 @@ test("wire keeps the newest duplicate, combines sources and links, and distingui
 	});
 	const { hits } = await wire({ source: "financialjuice,treeofalpha,jin10" });
 	assert.equal(hits.length, 4);
-	assert.deepEqual(hits[0].sources, ["treeofalpha", "jin10"]);
-	assert.equal(hits[0].important, true);
-	assert.equal(hits[0].publishedAt, "2026-12-15T15:04:04.800Z");
-	assert.equal(hits[0].url, flash.data.source_link);
-	assert.deepEqual(hits[1].sources, ["treeofalpha", "financialjuice"]);
+	assert.deepEqual(hits.slice(0, 2).map((h) => h.title), ["GDP +1.5%", "GDP -1.5%"]);
+	assert.deepEqual(hits[2].sources, ["treeofalpha", "jin10"]);
+	assert.equal(hits[2].important, true);
+	assert.equal(hits[2].publishedAt, "2026-12-15T15:01:43.000Z");
+	assert.equal(hits[2].url, flash.data.source_link);
+	assert.deepEqual(hits[3].sources, ["treeofalpha", "financialjuice"]);
 });
 
 test("wire CLI applies literal OR to ticker feeds too, scopes by language, and accepts a zero-minute window", async (t) => {
@@ -381,7 +381,11 @@ test("Finnhub reads the optional key and issues one company request per distinct
 		calls.push([pathname, Object.fromEntries(searchParams), new Headers(init.headers).get("x-finnhub-token")]);
 		return Response.json([{ headline: "Company results", datetime: now / 1000, source: "Reuters", url: "https://news.test/results" }]);
 	});
-	assert.deepEqual(await wire({ source: "finnhub,yahoo" }), { hits: [], errors: [] });
+	const skipped = await wire({ source: "finnhub,yahoo" });
+	assert.deepEqual(skipped.hits, []);
+	assert.deepEqual(skipped.errors, []);
+	assert.match(skipped.warnings[0], /finnhub.*FINNHUB_API_KEY/);
+	assert.match(skipped.warnings[1], /yahoo.*--ticker/);
 	assert.equal(calls.length, 0);
 	fs.writeFileSync(process.env.OMS_CONFIG, JSON.stringify({ finnhubApiKey: "file-key" }));
 	assert.equal((await wire({ source: "finnhub" })).hits[0].origin, "Reuters");

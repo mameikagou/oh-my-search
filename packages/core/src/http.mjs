@@ -273,6 +273,24 @@ export async function fetchText(url, options = {}) {
 	return { response, body, truncated };
 }
 
+const MAX_REDIRECTS = 8;
+
+/** fetchText that re-checks every redirect hop against the private-network guard (manual redirects). */
+export async function fetchTextGuarded(href, init, allowPrivateNetwork = false) {
+	if (allowPrivateNetwork) return fetchText(href, { ...init, redirect: "follow" });
+	let current = await assertPublicUrl(href);
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+		const res = await fetchText(current, { ...init, redirect: "manual" });
+		const location = res.response.headers.get("location");
+		if (![301, 302, 303, 307, 308].includes(res.response.status) || !location) {
+			// Response.url is empty for manual fetches; keep the URL we actually ended on.
+			return { ...res, finalUrl: current };
+		}
+		current = await assertPublicUrl(new URL(location, current).href);
+	}
+	throw new Error(`too many redirects (>${MAX_REDIRECTS})`);
+}
+
 export function parseSseOrJsonRpc(rawText) {
 	const trimmed = String(rawText || "").trim();
 	if (!trimmed) return null;

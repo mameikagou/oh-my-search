@@ -15,8 +15,7 @@ const PARALLEL_MCP_URLS = [
 	"https://search.parallel.ai/mcp",
 ];
 const PARALLEL_REST_SEARCH_URL = "https://api.parallel.ai/v1/search";
-const PARALLEL_REST_EXTRACT_URL = "https://api.parallel.ai/v1beta/extract";
-const PARALLEL_BETA_HEADER = "search-extract-2025-10-10";
+const PARALLEL_REST_EXTRACT_URL = "https://api.parallel.ai/v1/extract";
 
 const SESSION_TTL_MS = 20 * 60 * 1000;
 const ANON_COOLDOWN_MS = 10 * 60 * 1000;
@@ -239,16 +238,15 @@ export const PARALLEL_MIN_MAX_AGE_SECONDS = 600;
 
 async function fetchParallelRest(url, opts) {
 	const { config, objective, signal, noCache } = opts;
-	const payload = objective
-		? { urls: [url], objective, excerpts: true, full_content: false }
-		: { urls: [url], excerpts: false, full_content: true };
+	const payload = { urls: [url], advanced_settings: { full_content: !objective } };
+	if (objective) payload.objective = objective;
 	// Freshest the Extract API allows: max_age_seconds has a floor of 600 (0 is rejected with 422), and without
 	// disable_cache_fallback a failed live fetch would quietly fall back to an older indexed copy.
-	if (noCache) payload.fetch_policy = { max_age_seconds: PARALLEL_MIN_MAX_AGE_SECONDS, disable_cache_fallback: true };
+	if (noCache) payload.advanced_settings.fetch_policy = { max_age_seconds: PARALLEL_MIN_MAX_AGE_SECONDS, disable_cache_fallback: true };
 
 	const { response, body } = await fetchText(PARALLEL_REST_EXTRACT_URL, {
 		method: "POST",
-		headers: { ...restHeaders(config.keys.parallel), "parallel-beta": PARALLEL_BETA_HEADER },
+		headers: restHeaders(config.keys.parallel),
 		body: JSON.stringify(payload),
 		timeoutMs: 18000,
 		signal,

@@ -1,28 +1,55 @@
+import { createStore } from "./cache.mjs";
 import { loadConfig } from "./config.mjs";
-import { cleanSnippet, parseRssItems } from "./html.mjs";
+import { providerKeyId } from "./health.mjs";
+import { cleanSnippet, parseRssItems, startTagRe } from "./html.mjs";
 import { fetchText, isHttpUrl, normalizeTimestamp, normalizeUrlForDedup, USER_AGENT } from "./http.mjs";
-import { newestFirst } from "./merge.mjs";
+import { FUTURE_SKEW_MS, newestFirst } from "./merge.mjs";
+import { HAN_RE } from "./query.mjs";
+import { CORE_VERSION } from "./version.mjs";
 
-function wireRequests({ lang, source, tickers, key, minutes }) {
+export const wireStore = createStore({ namespace: "wire", ttlMs: 30_000 });
+
+function normalizeTicker(value) {
+	return String(value || "").trim().toUpperCase().replace(/\.(US|O|OQ|N|K|A|HK|SH|SZ)$/, "");
+}
+
+function yahooSymbol(symbol) {
+	if (/\.(HK|T|L|SS)$/.test(symbol)) return symbol;
+	return normalizeTicker(symbol).replace(/^([A-Z0-9]+)\.([A-Z])$/, "$1-$2");
+}
+
+function wireRequests({ lang, source, ticker, key, minutes }) {
+	const symbols = String(ticker).toUpperCase().split(",").map((s) => s.trim()).filter(Boolean);
+	const tickers = [...new Set(symbols.map(normalizeTicker))];
+	const yahoo = [...new Set(symbols.map(yahooSymbol))].map(encodeURIComponent).join(",");
 	const feeds = {
 		financialjuice: { lang: "en", url: "https://www.financialjuice.com/feed.ashx?xy=rss" },
-		treeofalpha: { lang: "en", url: "https://news.treeofalpha.com/api/news?limit=200" },
+		treeofalpha: { url: "https://news.treeofalpha.com/api/news?limit=200" },
 		jin10: {
 			lang: "zh", url: "https://flash-api.jin10.com/get_flash_list?channel=-8200",
 			headers: { "x-app-id": "bVBF4FyRTn5NJF5n", "x-version": "1.0.0" },
 		},
 		wscn: { lang: "zh", url: "https://api-one-wscn.awtmt.com/apiv1/content/lives?channel=global-channel&limit=40" },
-		yahoo: { lang: "en", url: `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${tickers.map(encodeURIComponent).join(",")}&region=US&lang=en-US` },
+		yahoo: {
+			lang: "en", url: `https://feeds.finance.yahoo.com/rss/2.0/headline?s=${yahoo}&region=US&lang=en-US`,
+			headers: { "user-agent": `oh-my-search/${CORE_VERSION}` },
+		},
 		finnhub: { lang: "en", url: "https://finnhub.io/api/v1/news?category=general", headers: { "X-Finnhub-Token": key } },
 	};
-	const names = source ? String(source).toLowerCase().split(",").map((s) => s.trim()) : Object.keys(feeds);
+	const names = source ? String(source).toLowerCase().split(",").map((s) => s.trim()).filter(Boolean) : Object.keys(feeds);
 	const requests = [];
+	const warnings = [];
 	for (const name of new Set(names)) {
 		if (!Object.hasOwn(feeds, name)) throw new RangeError(`Unknown wire source: ${name}`);
 		const feed = feeds[name];
-		if (lang !== "all" && feed.lang !== lang) continue;
-		if (name === "yahoo" && !tickers.length) continue;
-		if (name === "finnhub" && !key) continue;
+		let reason;
+		if (lang !== "all" && feed.lang && feed.lang !== lang) reason = `incompatible with --lang ${lang}`;
+		else if (name === "yahoo" && !tickers.length) reason = "requires --ticker";
+		else if (name === "finnhub" && !key) reason = "requires FINNHUB_API_KEY or finnhubApiKey";
+		if (reason) {
+			if (source) warnings.push(`${name}: ${reason}`);
+			continue;
+		}
 		if (name === "finnhub" && tickers.length) {
 			// 公司新闻接口必须传起止日。不限分钟时取最近两个 UTC 日的快讯。
 			const now = Date.now();
@@ -36,14 +63,16 @@ function wireRequests({ lang, source, tickers, key, minutes }) {
 			requests.push({ ...feed, name });
 		}
 	}
-	return requests;
+	return { requests, tickers, warnings };
 }
 
 async function fetchWire({ name, url, headers, symbol }, signal) {
 	const { response, body } = await fetchText(url, { headers: { "user-agent": USER_AGENT, ...headers }, timeoutMs: 8000, signal });
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 	if (name === "financialjuice" || name === "yahoo") {
-		return parseRssItems(body).map(({ title, link, pubdate }) => ({
+		const items = parseRssItems(body);
+		if (!items.length && !startTagRe("rss").test(body)) throw new Error("Invalid RSS response");
+		return items.map(({ title, link, pubdate }) => ({
 			title: name === "financialjuice" ? title?.replace(/^FinancialJuice:\s*/i, "") : title,
 			url: link, time: pubdate,
 		}));
@@ -70,7 +99,17 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 		});
 	}
 	if (name === "treeofalpha") {
-		return json.map((row) => ({ title: row.title || row.body, url: row.url, time: row.time, origin: row.source, ticker: row.mainStock }));
+		return json.filter((row) => row.repeatOf == null && row.old !== true).map((row) => {
+			const title = row.title || row.body;
+			let lang = "en";
+			if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F\u3040-\u30FF]/.test(title)) lang = "other";
+			else if (HAN_RE.test(title)) lang = "zh";
+			return {
+				title, lang, url: row.url, time: row.time, origin: row.source,
+				ticker: row.mainStock, important: Number(row.importance) >= 5,
+				symbols: row.symbols?.map((s) => normalizeTicker(s.symbol || s).replace(/^([A-Z0-9]+)[_-]?USD[TC]?$/, "$1")),
+			};
+		});
 	}
 	return json.map((row) => ({ title: row.headline, url: row.url, time: row.datetime, origin: row.source, ticker: symbol }));
 }
@@ -87,6 +126,8 @@ function mergeWire(hits) {
 		if (match) {
 			const [source] = hit.sources;
 			if (!match.sources.includes(source)) match.sources.push(source);
+			match.publishedAt = hit.publishedAt;
+			if (hit.title.length > match.title.length) match.title = hit.title;
 			match.important ||= hit.important;
 			match.url ||= hit.url;
 			match.origin ||= hit.origin;
@@ -97,23 +138,31 @@ function mergeWire(hits) {
 		if (url) byUrl.set(url, match || hit);
 		byTitle.set(title, match || hit);
 	}
-	return merged;
+	return merged.sort(newestFirst);
 }
 
-/** Read the current batch directly from each selected financial news feed. */
-export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "", source, num = 30, config = loadConfig(), signal } = {}) {
+export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "", source, num = 30, config = loadConfig(), signal, noCache = false } = {}) {
 	if (!Number.isSafeInteger(minutes) || minutes < 0) throw new RangeError("--minutes must be a non-negative integer");
 	if (!Number.isInteger(num) || num < 1 || num > 100) throw new RangeError("--num must be between 1 and 100");
 	if (!["all", "en", "zh"].includes(lang)) throw new RangeError("--lang must be en, zh or all");
-	const tickers = [...new Set(String(ticker).toUpperCase().split(",").map((s) => s.trim()).filter(Boolean))];
 	const terms = filter.toLowerCase().split("|").map((s) => s.trim()).filter(Boolean);
-	const requests = wireRequests({ lang, source, tickers, key: config.keys?.finnhub, minutes });
-	const results = await Promise.allSettled(requests.map((req) => fetchWire(req, signal)));
+	const { requests, tickers, warnings } = wireRequests({ lang, source, ticker, key: config.keys?.finnhub, minutes });
+	const results = await Promise.allSettled(requests.map((req) => {
+		const key = req.name === "finnhub" ? `${req.url}|${providerKeyId(req.name, config)}` : req.url;
+		const cached = !noCache && wireStore.get(key);
+		if (cached) return cached.value;
+		const load = async () => {
+			const rows = await fetchWire(req, signal);
+			wireStore.set(key, rows);
+			return rows;
+		};
+		return signal ? load() : wireStore.coalesce(key, load);
+	}));
 	const now = Date.now();
 	const errors = [];
 	const hits = [];
 	for (const [index, result] of results.entries()) {
-		const { name, lang, symbol } = requests[index];
+		const { name, lang: feedLang, symbol } = requests[index];
 		if (result.status === "rejected") {
 			errors.push(`${name}${symbol ? ` (${symbol})` : ""}: ${result.reason.message}`);
 			continue;
@@ -121,18 +170,25 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 		for (const row of result.value) {
 			const publishedAt = normalizeTimestamp(row.time);
 			const age = now - Date.parse(publishedAt);
-			if (publishedAt.length <= 10 || (minutes && (age < 0 || age > minutes * 60_000))) continue;
+			if (publishedAt.length <= 10 || age < -FUTURE_SKEW_MS || (minutes && age > minutes * 60_000)) continue;
+			const language = row.lang || feedLang;
+			if (lang !== "all" && language !== lang) continue;
 			const title = cleanSnippet(row.title);
 			if (!title || (terms.length && !terms.some((term) => title.toLowerCase().includes(term)))) continue;
-			if (tickers.length && name !== "yahoo" && name !== "finnhub" && !tickers.includes(row.ticker)) {
+			let matched = normalizeTicker(row.ticker);
+			if (name === "yahoo" && tickers.length === 1) matched = tickers[0];
+			else if (tickers.length && !tickers.includes(matched)) {
 				const words = title.toUpperCase().match(/[A-Z0-9]+(?:[.-][A-Z0-9]+)*/g) || [];
-				if (!words.some((word) => tickers.includes(word) || tickers.includes(word.replace(/\.(US|O|N)$/, "")))) continue;
+				const candidates = new Set([...words.map(normalizeTicker), ...(row.symbols || [])]);
+				const matches = tickers.filter((s) => candidates.has(s) || candidates.has(yahooSymbol(s)));
+				if (!matches.length && name !== "yahoo") continue;
+				matched = matches.length === 1 ? matches[0] : undefined;
 			}
 			hits.push({
-				title, publishedAt, lang, sources: [name], important: Boolean(row.important),
-				url: isHttpUrl(row.url) ? row.url : undefined, origin: row.origin || undefined, ticker: row.ticker || undefined,
+				title, publishedAt, lang: language, sources: [name], important: Boolean(row.important),
+				url: isHttpUrl(row.url) ? row.url : undefined, origin: row.origin || undefined, ticker: matched || undefined,
 			});
 		}
 	}
-	return { hits: mergeWire(hits).slice(0, num), errors };
+	return { hits: mergeWire(hits).slice(0, num), errors, ...(warnings.length && { warnings }) };
 }

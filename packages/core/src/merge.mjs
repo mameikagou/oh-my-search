@@ -1,5 +1,6 @@
 import { isHourly, normalizeUrlForDedup, recencyToIsoTimestamp } from "./http.mjs";
 import { LOCALE_SEGMENTS } from "./locale.mjs";
+import { tokenize } from "./objective.mjs";
 import { urlMatchesPathFilter } from "./query.mjs";
 
 /**
@@ -31,21 +32,24 @@ function hostMatches(host, list) {
 }
 
 const DAY_MS = 86400 * 1000;
+export const FUTURE_SKEW_MS = 60_000;
 
 function hitDate(hit) {
 	return hit.publishedAt || hit.updatedAt || "";
 }
 
 /**
- * Which bucket a hit falls in for a recency window: 0 = dated inside the window, 1 = undated, 2 = dated before it.
+ * Which bucket a hit falls in for a recency window: 0 = inside, 1 = undated, 2 = outside.
  * The date is publishedAt, else updatedAt (crawl time never counts).
  */
-export function recencyBucket(hit, cutoffIso) {
-	if (!cutoffIso) return 0;
+export function recencyBucket(hit, cutoffIso, now = Date.now()) {
 	const date = hitDate(hit);
+	const time = Date.parse(date);
+	if (time > now + FUTURE_SKEW_MS) return 2;
+	if (!cutoffIso) return 0;
 	if (!date) return 1;
 	if (date.length === 10) return date >= cutoffIso.slice(0, 10) ? 0 : 2;
-	return Date.parse(date) >= Date.parse(cutoffIso) ? 0 : 2;
+	return time >= Date.parse(cutoffIso) ? 0 : 2;
 }
 
 /** Tier offset that keeps every stale hit behind every in-window / undated hit, whatever prefer/path bonuses apply. */
@@ -82,13 +86,22 @@ function computeRankedEntries(hits, opts = {}) {
 		else if (isShellText(h.snippet)) p += 1;
 		return p;
 	};
+	const byTime = opts.sort === "time";
+	const query = byTime ? opts.query || "" : "";
+	const phrases = query.match(/\p{Script=Han}+/gu) || [];
+	const words = new Set(tokenize(query.replace(/\p{Script=Han}+/gu, " ")));
 	const tiered = hits.map((h, i) => {
 		const host = h.publisherHost || hostOf(h.url);
-		const bucket = recencyBucket(h, cutoff);
+		const bucket = recencyBucket(h, cutoff, opts.now);
 		const demoted = hostMatches(host, demote);
 		const qPenalty = qualityPenalty(h);
 		const penalized = demoted || qPenalty > 0;
-		const band = bucket === 2 ? 2 : penalized ? 1 : 0;
+		// 先区分正文、降权页和过期页。按时间排序时，各组内先保留命中查询词的报道。
+		let band = bucket === 2 ? 4 : penalized ? 2 : 0;
+		if (phrases.length || words.size) {
+			const text = `${h.title || ""} ${h.snippet || ""}`;
+			if (!phrases.some((phrase) => text.includes(phrase)) && !(words.size && tokenize(text).some((word) => words.has(word)))) band++;
+		}
 		const tier =
 			(bucket === 2 ? STALE_TIER : bucket) +
 			(demoted ? 1 : 0) +
@@ -97,7 +110,7 @@ function computeRankedEntries(hits, opts = {}) {
 			(pathFilters.some((f) => urlMatchesPathFilter(h.url, f)) ? 1 : 0);
 		return { h, i, tier, band };
 	});
-	tiered.sort((a, b) => (opts.sort === "time" && newestFirst(a.h, b.h)) || a.tier - b.tier || a.i - b.i);
+	tiered.sort((a, b) => (byTime && (a.band - b.band || newestFirst(a.h, b.h, opts.now))) || a.tier - b.tier || a.i - b.i);
 	return tiered;
 }
 
@@ -109,8 +122,11 @@ export function rankHits(hits, opts = {}) {
 	return entries.map((t) => t.h);
 }
 
-export function newestFirst(a, b) {
-	return (Date.parse(hitDate(b)) || 0) - (Date.parse(hitDate(a)) || 0);
+export function newestFirst(a, b, now = Date.now()) {
+	const first = Date.parse(hitDate(a)) || 0;
+	const second = Date.parse(hitDate(b)) || 0;
+	const upper = now + FUTURE_SKEW_MS;
+	return (second > upper ? 0 : second) - (first > upper ? 0 : first);
 }
 
 /**
@@ -125,7 +141,7 @@ export function newestFirst(a, b) {
 export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
 	const cutoff = recencyToIsoTimestamp(recency, now);
 	if (!cutoff || !hits?.length) return hits;
-	const isStale = (h) => recencyBucket(h, cutoff) === 2;
+	const isStale = (h) => recencyBucket(h, cutoff, now) === 2;
 	const mark = (h) => (isStale(h) ? { ...h, recencyBackfilled: true } : h);
 	const fresh = hits.filter((h) => !isStale(h));
 	if (!fresh.length) return hits.map(mark);
@@ -530,6 +546,20 @@ function localeScore(locale, preferChinese) {
 	return 2;
 }
 
+function mergeMetadata(existing, hit, sources) {
+	for (const source of sources) {
+		if (!existing.sources.includes(source)) existing.sources.push(source);
+	}
+	// 同一篇文章的当地日期与 UTC 时间可能跨日。以当地日期的正午为中心，容许前后一天。
+	const dateOnly = existing.publishedAt.length === 10;
+	if (hit.publishedAt && (!existing.publishedAt || (dateOnly && hit.publishedAt.length > 10 &&
+		Math.abs(Date.parse(hit.publishedAt) - Date.parse(`${existing.publishedAt}T12:00:00Z`)) <= 36 * 3600_000))) {
+		existing.publishedAt = hit.publishedAt;
+	}
+	if (!existing.updatedAt && hit.updatedAt) existing.updatedAt = hit.updatedAt;
+	if (!existing.crawledAt && hit.crawledAt) existing.crawledAt = hit.crawledAt;
+}
+
 export function mergeMultiHits(sourceResults, limit, options = {}) {
 	const maxPerHost = options.maxPerHost === undefined ? 2 : options.maxPerHost;
 	const preferChinese = Boolean(options.preferChinese);
@@ -541,15 +571,14 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	const { news, recency, now, sort } = options.rank || {};
 	const newsCutoff = news && recencyToIsoTimestamp(recency, now);
 	// RSS 的跳转链接和原文 URL 不同。先按媒体和标题找到原文，再共用 URL 合并逻辑。
-	const headlineKey = (hit) => `${baseHostOfHit(hit)}|${hit.title.toLowerCase()}`;
+	const headlineKey = (hit, title = hit.title) => `${baseHostOfHit(hit)}|${normalizeTitleFingerprint(title) || title.toLowerCase()}`;
 	const originals = new Map();
 	if (sourceResults.some((sr) => sr.provider === "google-news")) {
 		for (const sr of sourceResults) {
 			for (const hit of sr.hits || []) {
 				if (hit.publisherHost || !hit.title) continue;
-				const key = headlineKey(hit);
-				originals.set(key, hit.url);
-				originals.set(key.replace(TITLE_SUFFIX, ""), hit.url);
+				originals.set(headlineKey(hit), hit.url);
+				originals.set(headlineKey(hit, hit.title.replace(TITLE_SUFFIX, "")), hit.url);
 			}
 		}
 	}
@@ -562,9 +591,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 			if (!key) return;
 			const existing = byKey.get(key);
 			if (existing) {
-				for (const s of h.sources || [sr.provider]) {
-					if (!existing.sources.includes(s)) existing.sources.push(s);
-				}
+				mergeMetadata(existing, h, h.sources || [sr.provider]);
 				const score = mirrorScore(h.url, preferChinese);
 				if (score < existing._localeScore) {
 					// A more canonical / better-language variant: keep its URL/title/snippet together.
@@ -577,14 +604,6 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				}
 				if (isShellText(existing.title) && h.title && !isShellText(h.title)) existing.title = String(h.title).trim();
 				if (!existing.title && h.title) existing.title = h.title;
-				// 同一篇文章的当地日期与 UTC 时间可能跨日。以当地日期的正午为中心，容许前后一天。
-				const dateOnly = existing.publishedAt.length === 10;
-				if (h.publishedAt && (!existing.publishedAt || (dateOnly && h.publishedAt.length > 10 &&
-					Math.abs(Date.parse(h.publishedAt) - Date.parse(`${existing.publishedAt}T12:00:00Z`)) <= 36 * 3600_000))) {
-					existing.publishedAt = h.publishedAt;
-				}
-				if (!existing.updatedAt && h.updatedAt) existing.updatedAt = h.updatedAt;
-				if (!existing.crawledAt && h.crawledAt) existing.crawledAt = h.crawledAt;
 				if (existing.url.startsWith("http://") && h.url.startsWith("https://") && urlLocale(h.url) === urlLocale(existing.url)) {
 					existing.url = h.url;
 				}
@@ -609,15 +628,26 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		});
 	});
 
-	const picked = [];
+	let picked = [];
 	const deferred = [];
 	const seen = new Set();
-	const seenTitles = new Set();
-	const titleSeen = (k) => Boolean(k && (seenTitles.has(`s:${k.site}`) || (k.cross && seenTitles.has(`x:${k.cross}`))));
-	const markTitle = (k) => {
-		if (!k) return;
-		seenTitles.add(`s:${k.site}`);
-		if (k.cross) seenTitles.add(`x:${k.cross}`);
+	const seenTitles = new Map();
+	const duplicate = (keys, item) => {
+		if (!keys) return false;
+		const existing = seenTitles.get(keys.site) || (keys.cross && seenTitles.get(keys.cross));
+		if (!existing) return false;
+		if (existing.publisherHost && !item.publisherHost) {
+			existing.url = item.url;
+			delete existing.publisherHost;
+		}
+		if (snippetWeight(item.snippet) > snippetWeight(existing.snippet)) existing.snippet = item.snippet;
+		mergeMetadata(existing, item, item.sources);
+		return true;
+	};
+	const pick = (keys, item) => {
+		if (keys) seenTitles.set(keys.site, item);
+		if (keys?.cross) seenTitles.set(keys.cross, item);
+		picked.push(item);
 	};
 	const hostCounts = new Map();
 
@@ -625,16 +655,10 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		if (seen.has(key)) return false;
 		seen.add(key);
 
-		// 先合并同一篇文章的时间精度，再过滤，避免过期标题挡住窗内的其他报道。
-		if (newsCutoff) {
-			if (!item.publishedAt || (isHourly(recency) && item.publishedAt.length === 10)) return false;
-			if (recencyBucket(item, newsCutoff) !== 0) return false;
-		}
+		// 过期报道不能占用同名标题。只有日期或缺少时间的原文可以从 RSS 补齐发布时间。
+		if (newsCutoff && item.publishedAt && recencyBucket(item, newsCutoff, now) !== 0) return false;
 		const titleFp = titleDedupKeys(item);
-		if (titleSeen(titleFp)) {
-			// Skip duplicate translated / syndicated mirror of the exact same headline
-			return false;
-		}
+		if (duplicate(titleFp, item)) return false;
 
 		// When options.rank is set, enforce maxPerHost AFTER ranking so a dated 3rd/4th hit from one host
 		// cannot jump back into the top results ahead of diverse hosts (while keeping penalized/stale hits behind).
@@ -647,8 +671,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 			if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
 		}
 
-		markTitle(titleFp);
-		picked.push(item);
+		pick(titleFp, item);
 		return true;
 	};
 
@@ -687,44 +710,33 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	// 3. Backfill from per-host deferred items only if we still have fewer than `limit` hits
 	for (const { item, titleFp } of deferred) {
 		if (picked.length >= limit) break;
-		if (titleSeen(titleFp)) continue;
-		markTitle(titleFp);
-		picked.push(item);
+		if (!duplicate(titleFp, item)) pick(titleFp, item);
 	}
 
+	if (newsCutoff) picked = picked.filter((hit) => hit.publishedAt && (!isHourly(recency) || hit.publishedAt.length > 10));
 	let ordered;
 	if (options.rank) {
 		const entries = computeRankedEntries(picked, options.rank);
 		if (maxPerHost > 0) {
-			// Apply per-host cap within each priority band (0 = clean fresh/undated, 1 = penalized/demoted/shell, 2 = stale):
-			// diverse hosts fill each band first, overflow backfills within the same band before spilling to worse bands.
-			ordered = [];
-			for (const bandId of [0, 1, 2]) {
-				const counts = new Map();
-				const diverse = [];
-				const overflow = [];
-				for (const entry of entries) {
-					if (entry.band !== bandId) continue;
-					const host = baseHostOfHit(entry.h);
-					if (host && (counts.get(host) || 0) >= maxPerHost) {
-						overflow.push(entry.h);
-					} else {
-						if (host) counts.set(host, (counts.get(host) || 0) + 1);
-						diverse.push(entry.h);
-					}
-				}
-				ordered.push(...diverse, ...overflow);
+			// 同组内先挑不同站点，入选后按原排序展示，避免时间重排让降权页越过正文。
+			for (const [order, entry] of entries.entries()) {
+				const host = baseHostOfHit(entry.h);
+				const key = `${entry.band}:${host}`;
+				const count = hostCounts.get(key) || 0;
+				entry.overflow = Number(Boolean(host) && count >= maxPerHost);
+				hostCounts.set(key, count + 1);
+				entry.h._order = order;
 			}
-		} else {
-			ordered = entries.map((e) => e.h);
+			entries.sort((a, b) => a.band - b.band || a.overflow - b.overflow);
 		}
+		ordered = entries.map((entry) => entry.h);
 	} else {
 		ordered = picked;
 	}
 	if (!news && recency) ordered = applyRecencyCutoff(ordered, recency, finalLimit, now);
 	const selected = ordered.slice(0, finalLimit);
-	if (sort === "time" && maxPerHost > 0) selected.sort(newestFirst);
-	return selected.map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
+	if (sort === "time" && maxPerHost > 0) selected.sort((a, b) => a._order - b._order);
+	return selected.map(({ _rankSum, _bestRank, _localeScore, _order, ...clean }) => dropEmptyDates(clean));
 }
 
 /** Snippet length for merge decisions; loading / bot-check placeholders count as empty. */

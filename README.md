@@ -12,10 +12,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.4.0-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.1-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
-  <img src="https://img.shields.io/badge/providers-15-6366f1?style=flat-square" alt="15 providers">
+  <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 providers">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT license"></a>
 </p>
 
@@ -82,8 +82,11 @@ oms search "Model Context Protocol stdio spec"
 oms search site:github.com/pingdotgg/t3code usage limits
 oms search --dangerously-skip-permissions claude code -site:csdn.net
 
-# Time-sensitive queries with recency bucketing
-oms search "Anthropic latest release" --recency week
+# Search recent coverage or read financial headlines directly from feeds
+oms search "Anthropic latest release" --recency week --sort time
+oms search "central bank rates" --news -r 1h
+oms wire --minutes 15 --filter "Fed|ECB"
+oms w --ticker NVDA,QQQ --lang en -n 10 --json
 
 # Clean Markdown fetch + honest pagination + local BM25 objective extraction
 oms fetch "https://github.com/pingdotgg/t3code/pull/43026"
@@ -91,13 +94,27 @@ oms fetch "https://docs.python.org/3/library/asyncio.html" --objective "TaskGrou
 oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
 
 # Inspect active providers, quotas, env vars, and check/apply updates
-oms providers
-oms quota            # each key's usage this period and the day it runs out
+oms providers        # provider status, search tiers and signup links
+oms quota            # usage by key and projected run-out dates
+oms quota --offline  # local counts only
 oms help config
 oms update --check
 ```
 
-> **Single source of truth for flags & config:** run `oms --help` → `oms <command> --help` → `oms help config`.
+### News, feeds and caching
+
+| Command | What you get | Local cache |
+| --- | --- | --- |
+| `oms search` | Ranked by relevance. `--sort time` prioritizes query matches in titles or snippets, then sorts each group newest first. | 5 minutes per query and options |
+| `oms search --news` | News from the last day with `--sort time` by default. | Skipped |
+| `oms wire` | Up to 30 financial headlines from the last 60 minutes, with UTC timestamps and `[!]` for high priority. | 30 seconds per feed request |
+| `oms fetch` | Page text and a `--offset` value for the next page when available. | 10 minutes per document |
+
+For breaking news, use `--news -r 1h` or `--news -r 6h` to require an exact publication time. Longer windows also accept date-only reports from the cutoff day. By default, `oms fetch` resolves Google News article links and reuses the publisher URL for pagination. If the link cannot be resolved, the command returns an error. Use `--raw` to read the original response.
+
+`wire` reads FinancialJuice, TreeofAlpha, Jin10 and Wallstreetcn. Duplicate headlines keep the earliest publication time. `--lang` filters headlines by language. `--source` reports why any selected feed was skipped. `--ticker` filters these feeds by symbol and adds Yahoo Finance RSS. A `FINNHUB_API_KEY` enables Finnhub general news or company news per ticker. Use `--minutes 0` to search the available batch. `--filter` matches any literal phrase separated by `|`, ignoring case. The free FinancialJuice feed can lag high-priority alerts by 1–2 minutes.
+
+`--no-cache` skips local reads and refreshes the cache on success. `OMS_NO_CACHE=1` disables local reads and writes. See `oms <command> --help` for all options.
 
 ---
 
@@ -158,7 +175,7 @@ Or point directly at a local clone:
 
 | Package | Path | Entrypoint / Bin | Responsibility |
 | --- | --- | --- | --- |
-| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`search`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 16 providers. Zero CLI, zero MCP. |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`search`, `fetchPage`, `wire`, `runWebSearch`, `runFetchContent`) | Routing, ranking, BM25, caching, 17 search and fetch providers, and separate financial feeds. |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`, `oms` | Argument parser, two-level `--help`, terminal formatting, `update [--check]`. Zero MCP imports. |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp` (root also links `oms-mcp`) | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
 | Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core. |
@@ -167,17 +184,18 @@ Or point directly at a local clone:
 
 ## Providers
 
-Run `oms providers` or `oms help config` for live status, exact env vars, config keys, and free-tier signup links.
+Run `oms providers` to inspect the 17 search and fetch providers. `oms help config` lists their environment variables and config keys. `oms quota` tracks successful calls from this machine, excluding cache hits, and shows provider-reported usage when available.
 
 | Category | Providers | Notes |
 | --- | --- | --- |
-| **Zero-Key General Pool** | `keenable`, `exa` (anon), `parallel` (MCP), `anysearch` (anon), `ddg` | Enabled out of the box, parallel fan-out + consensus merge |
+| **Keyless general search** | `keenable`, `exa`, `parallel`, `anysearch`, `ddg` | The first four run in parallel. DuckDuckGo is a fallback. |
+| **News search** | `google-news`, `exa`, `parallel`, `tavily` | `--news` uses Google News RSS and Exa. Day and longer windows also use Parallel. Tavily can fill gaps when configured. |
 | **Zero-Key Vertical Fast-Path** | `github`, `hn` (Algolia), `arxiv`, `wikipedia`, `v2ex`, `fxtwitter` | Auto-routed on matching `site:` or URL; GitHub supports `ETag 304` + optional `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
 | **Zero-Key Fetch Cascade** | `local`, `keenable`, `parallel`, `anysearch`, `jina` | Clean Markdown extraction + GBK/GB18030 decoding + anti-bot fallback |
 | **Optional Free-Tier BYOK** | `anysearch` (1k/day), `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Optional free keys lift anonymous caps and boost recall |
 | **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_ENDPOINT`; `deepseek` (paid ¥5/1k) stays opt-in only |
 
-Sources with a small monthly quota or a per-call price (`tavily`, `baidu`, `deepseek`) are a **second tier**: they are asked only when the other sources return fewer than 5 results or fewer than 2 of them answer (about 1 in 4 searches, roughly 2 s extra). With fewer than two other usable sources they run with the first tier. Set `"fallbackProviders": []` in the config file to always ask them, or list the ids you want held back. An identical search within 5 minutes is answered from a local cache (`--no-cache` / `noCache: true` to search again).
+Regular searches reserve `tavily`, `baidu` and `deepseek` for cases where the first group produces fewer than five results or fewer than two sources answer. When fewer than two other sources are available, all enabled sources run together. Set `"fallbackProviders": []` to run them together on every regular search, or list the IDs to hold back.
 
 ---
 

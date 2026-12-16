@@ -12,10 +12,10 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.4.0-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.1-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
-  <img src="https://img.shields.io/badge/providers-15-6366f1?style=flat-square" alt="15 providers">
+  <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 个数据源">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT license"></a>
 </p>
 
@@ -82,8 +82,11 @@ oms search "Model Context Protocol stdio 规范"
 oms search site:github.com/pingdotgg/t3code usage limits
 oms search --dangerously-skip-permissions claude code -site:csdn.net
 
-# 时效敏感检索（自动按时间窗分桶，防旧文压过新消息）
-oms search "Anthropic 最新发布" --recency week
+# 查近期报道或直接看财经快讯
+oms search "Anthropic 最新发布" --recency week --sort time
+oms search "央行利率" --news -r 1h
+oms wire --minutes 15 --filter "美联储|央行"
+oms w --ticker NVDA,QQQ --lang en -n 10 --json
 
 # 干净抓取 + 本地 BM25 按目标抽取 + 缓存分页翻阅
 oms fetch "https://github.com/pingdotgg/t3code/pull/43026"
@@ -91,13 +94,27 @@ oms fetch "https://docs.python.org/3/library/asyncio.html" --objective "TaskGrou
 oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
 
 # 查看全部数据源状态、额度、环境变量，或检查/一键更新
-oms providers
-oms quota          # 每个 Key 本周期用量和预计用完日期
+oms providers        # 启用状态、搜索顺序和注册链接
+oms quota            # 各个 Key 的用量和预计用完日期
+oms quota --offline  # 只看本机记录
 oms help config
 oms update --check
 ```
 
-> **参数与配置唯一真源**：随时跑 `oms --help` → `oms <子命令> --help` → `oms help config`，无需背参数。
+### 新闻、快讯和缓存
+
+| 命令 | 返回内容 | 本地缓存 |
+| --- | --- | --- |
+| `oms search` | 默认按相关性排序。`--sort time` 优先显示标题或摘要命中查询词的结果，同组内按时间从新到旧排列 | 相同查询和选项复用 5 分钟 |
+| `oms search --news` | 默认查最近一天的报道，使用 `--sort time` 排序 | 跳过搜索缓存 |
+| `oms wire` | 默认显示最近 60 分钟的 30 条财经快讯，时间为 UTC，高优先级快讯带 `[!]` | 每个来源按请求地址缓存 30 秒 |
+| `oms fetch` | 网页正文，长文附下一页的 `--offset` 值 | 每篇正文缓存 10 分钟 |
+
+查突发事件用 `--news -r 1h` 或 `--news -r 6h`，只保留有明确发布时间的报道。更长的时间窗也接受起始日当天只有日期的报道。用 `oms fetch` 打开 Google News 文章时，默认先解析原文地址，成功后翻页复用该地址，失败时直接报错。加 `--raw` 可读取原始响应。
+
+`wire` 默认读取 FinancialJuice、TreeofAlpha、金十和华尔街见闻。重复快讯取最早的发布时间。`--lang` 按语言筛选快讯，`--source` 指定的来源被跳过时会提示原因。`--ticker` 按代码筛选这四个来源，并加入 Yahoo Finance 新闻 RSS。配置 `FINNHUB_API_KEY` 后，还会读取 Finnhub 综合新闻或按股票代码查询公司新闻。`--minutes 0` 取消时间限制，范围仍限于各源返回的这一批。`--filter` 用 `|` 分隔多个关键词，命中任意一个即可，忽略大小写。FinancialJuice 免费 RSS 的高优先级快讯可能延迟 1–2 分钟。
+
+`--no-cache` 跳过本地读取，请求成功后刷新缓存。`OMS_NO_CACHE=1` 同时关闭本地缓存的读写。完整选项见 `oms <子命令> --help`。
 
 ---
 
@@ -158,7 +175,7 @@ MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSR
 
 | 包名 | 目录 | 入口 / 命令 | 职责边界 |
 | --- | --- | --- | --- |
-| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`search`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、16 个数据源。零 CLI、零 MCP。 |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`search`、`fetchPage`、`wire`、`runWebSearch`、`runFetchContent`） | 路由、排序、BM25、缓存、17 个搜索与抓取来源，以及独立的财经快讯源。 |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`、`oms` | 参数解析、两级 `--help`、终端输出、`update [--check]`。不引入任何 MCP 模块。 |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`（根包同时注册 `oms-mcp`） | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
 | Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配。 |
@@ -167,17 +184,18 @@ MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSR
 
 ## 数据源矩阵
 
-运行 `oms providers` 或 `oms help config` 查看实时启用状态、准确环境变量名、免费额度与注册链接。
+`oms providers` 列出 17 个搜索与抓取来源。`oms help config` 列出环境变量和配置项。`oms quota` 统计本机的成功调用，排除缓存命中，并在服务商提供用量接口时显示对方的统计。
 
 | 分类 | 数据源 | 说明 |
 | --- | --- | --- |
-| **免 Key 通用搜索池** | `keenable`、`exa`（匿名）、`parallel`（MCP）、`anysearch`（匿名）、`ddg` | 开箱即用，并发竞速 + 多源共识排序 |
+| **免 Key 通用搜索** | `keenable`、`exa`、`parallel`、`anysearch`、`ddg` | 前四个来源并行搜索，必要时调用 DuckDuckGo |
+| **新闻搜索** | `google-news`、`exa`、`parallel`、`tavily` | `--news` 查询 Google News RSS 和 Exa。一天及以上的时间窗还会查询 Parallel。结果不足时可用已配置的 Tavily 补充 |
 | **免 Key 垂直快通道** | `github`、`hn`（Algolia）、`arxiv`、`wikipedia`、`v2ex`、`fxtwitter` | 命中 `site:` 或对应 URL 自动直连；GitHub 支持 `ETag 304` 与可选 `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
 | **免 Key 网页抓取链** | `local`、`keenable`、`parallel`、`anysearch`、`jina` | 干净 Markdown 提取 + GBK/GB18030 解码 + 反爬兜底 |
 | **可选免费额度 BYOK** | `anysearch`（1千次/天）、`exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 可选配免费 Key，解除匿名限流并显著提升召回与稳定性 |
 | **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_ENDPOINT`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
 
-月额度小或按次付费的源（`tavily`、`baidu`、`deepseek`）归为**第二层**：只在其他源合计不到 5 条结果、或不到 2 个源有结果时才调用（约四分之一的搜索，多等约 2 秒）；其他可用源不足 2 个时直接并入第一层。配置文件写 `"fallbackProviders": []` 可让它们每次都参与，也可以自己列出要放到第二层的 id。同一搜索 5 分钟内重复时直接用本地缓存（`--no-cache` / `noCache: true` 重新搜）。
+普通搜索默认在首批结果少于 5 条，或有结果的来源少于 2 个时，才调用已启用的 `tavily`、`baidu`、`deepseek`。其他可用来源不足 2 个时，所有已启用的来源一起查询。配置 `"fallbackProviders": []` 可让它们每次都参与，也可以指定留到第二批查询的来源。
 
 ---
 

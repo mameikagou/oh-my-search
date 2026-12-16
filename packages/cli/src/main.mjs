@@ -49,6 +49,7 @@ export function resolveCliName(env = process.env, argv1 = process.argv[1]) {
 }
 
 const NAME = resolveCliName();
+const PROVIDER_WIDTH = Math.max(...PROVIDER_CATALOG.map(({ id }) => id.length));
 const KEY_COOLDOWN_HINT = "During key cooldown, Keenable, Parallel, Exa, AnySearch and Jina use keyless access. Leave them enabled.";
 const HELP_FOOTER = `More: ${NAME} <command> --help · ${NAME} help config`;
 
@@ -83,9 +84,9 @@ function printSearchHelp() {
   -n, --num <1-20>         Max results (default 5–10 by pool size)
   --domain <d1,d2>         Only these domains (inline site:example.com also works)
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
-  --news                   Search recent news without caching (default day, newest first)
+  --news                   Search recent news without caching (default day, --sort time)
   -r, --recency <window>   ${core.RECENCY_VALUES.join(" | ")} (hourly news requires a publication time)
-  --sort <order>           ${core.SORT_VALUES.join(" | ")} (default relevance for regular searches)
+  --sort <order>           ${core.SORT_VALUES.join(" | ")} (time prioritizes query matches, then newest first)
   --max-snippet <chars>    Snippet length (default 600)
   --no-cache               Search again now instead of reusing the same query's results from the last 5 min
   --json                   Machine-readable output
@@ -109,12 +110,13 @@ function printWireHelp() {
 Read financial headlines directly from the selected feeds, newest first in UTC. [!] marks high priority.
 
   --minutes <N>            Last N minutes (default 60, 0 keeps the full batch)
-  --lang <en|zh|all>       Request only feeds in this language (default all)
+  --lang <en|zh|all>       Filter headlines by language (default all)
   --ticker <SYM1,SYM2>     Match symbols in general feeds and include ticker-specific news
   --filter "A|B"           Match any literal phrase, case-insensitive, across all headlines
   --source <s1,s2>         Select financialjuice, treeofalpha, jin10, wscn, yahoo or finnhub
   -n, --num <1-100>        Maximum headlines (default 30)
-  --json                   Machine-readable hits and errors
+  --no-cache               Refresh the selected feeds now, skipping the 30-second cache
+  --json                   Machine-readable hits, errors and warnings
 
 Yahoo Finance RSS requires --ticker. Finnhub requires FINNHUB_API_KEY or finnhubApiKey.
 
@@ -193,8 +195,8 @@ function printConfigHelp() {
 	for (const p of PROVIDER_CATALOG) {
 		if (!p.envVar && !p.configKey) continue;
 		const keys = [p.envVar, p.configKey].filter(Boolean).join(" / ");
-		lines.push(`  ${p.id.padEnd(9)} ${keys}`);
-		lines.push(`            ${p.freeQuota}${p.signupUrl ? ` — ${p.signupUrl}` : ""}`);
+		lines.push(`  ${p.id.padEnd(PROVIDER_WIDTH)} ${keys}`);
+		lines.push(`${" ".repeat(PROVIDER_WIDTH + 3)}${p.freeQuota}${p.signupUrl ? ` — ${p.signupUrl}` : ""}`);
 	}
 	lines.push(
 		`  deepseek: a generic DEEPSEEK_API_KEY is only used with an explicit --provider deepseek (never by auto).`,
@@ -203,7 +205,7 @@ function printConfigHelp() {
 		``,
 		`Behavior:`,
 		`  OMS_GITHUB_USE_GH_CLI=1   reuse \`gh auth token\` (config: githubUseGhCli). Default OFF: gh credentials are never read.`,
-		`  OMS_NO_CACHE=1            disable the 10-minute page cache and the 5-minute search cache (reads and writes)`,
+		`  OMS_NO_CACHE=1            disable local page (10 min), search (5 min) and wire (30 s) cache reads and writes`,
 		`  OMS_ALLOW_PRIVATE_NETWORK=1  let the MCP server fetch localhost/LAN/metadata URLs (refused by default; the CLI always may)`,
 		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
 		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
@@ -367,6 +369,7 @@ async function cmdWire(argv) {
 			minutes: flags["--minutes"] === undefined ? undefined : Number(flags["--minutes"]),
 			lang: flags["--lang"], ticker: flags["--ticker"], filter: flags["--filter"], source: flags["--source"],
 			num: flags["--num"] === undefined ? undefined : Number(flags["--num"]),
+			noCache: Boolean(flags["--no-cache"]),
 		});
 	} catch (err) {
 		if (err instanceof RangeError) usageError(err.message);
@@ -379,7 +382,8 @@ async function cmdWire(argv) {
 		return `${time}Z [${source}] ${hit.important ? "[!] " : ""}${hit.title}${hit.url ? `\n  ${hit.url}` : ""}`;
 	});
 	console.log(lines.join("\n") || "(no results)");
-	if (result.errors.length) console.error(`[warn] ${result.errors.join(" | ")}`);
+	const warnings = [...(result.warnings || []), ...result.errors];
+	if (warnings.length) console.error(`[warn] ${warnings.join(" | ")}`);
 }
 
 async function cmdFetch(argv) {
@@ -468,8 +472,8 @@ function cmdProviders(argv) {
 	}
 
 	console.log(`${NAME} providers (config: ${getConfigPath()})\n`);
-	console.log("Provider   Status                   Default    Capabilities   Env Var");
-	console.log("---------  -----------------------  ---------  -------------  ----------------");
+	console.log(`${"Provider".padEnd(PROVIDER_WIDTH)}  Status                   Default    Capabilities   Env Var`);
+	console.log(`${"-".repeat(PROVIDER_WIDTH)}  -----------------------  ---------  -------------  ----------------`);
 	for (const r of rows) {
 		const caps = [r.supportsSearch ? "search" : null, r.supportsFetch ? "fetch" : null]
 			.filter(Boolean)
@@ -477,7 +481,7 @@ function cmdProviders(argv) {
 		let pool = "no";
 		if (r.inDefaultPool) pool = r.tier === "fallback" ? "2nd tier" : "yes";
 		console.log(
-			`${r.id.padEnd(9)}  ${r.status.padEnd(23)}  ${pool.padEnd(9)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
+			`${r.id.padEnd(PROVIDER_WIDTH)}  ${r.status.padEnd(23)}  ${pool.padEnd(9)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
 		);
 	}
 	if (rows.some((r) => r.inDefaultPool && r.tier === "fallback")) {
@@ -500,14 +504,14 @@ function cmdProviders(argv) {
 	if (upgradeable.length) {
 		console.log("\nOptional free-tier API keys (set env var or add to config file):");
 		for (const r of upgradeable) {
-			console.log(`  - ${r.id.padEnd(8)} ${r.envVar.padEnd(17)} ${r.signupUrl}  (${r.freeQuota})`);
+			console.log(`  - ${r.id.padEnd(PROVIDER_WIDTH)} ${r.envVar.padEnd(17)} ${r.signupUrl}  (${r.freeQuota})`);
 		}
 	}
 	const paid = rows.filter((r) => r.paid);
 	if (paid.length) {
 		console.log(`\nPaid (no free tier; never used by auto unless authorized for ${NAME}):`);
 		for (const r of paid) {
-			console.log(`  - ${r.id.padEnd(8)} ${r.envVar}  ${r.signupUrl}  (${r.freeQuota})`);
+			console.log(`  - ${r.id.padEnd(PROVIDER_WIDTH)} ${r.envVar}  ${r.signupUrl}  (${r.freeQuota})`);
 		}
 	}
 	const gh = rows.find((r) => r.id === "github");
@@ -544,14 +548,14 @@ async function cmdQuota(argv) {
 		console.log("No usage recorded yet and no keys with a free-tier quota configured.");
 		return;
 	}
-	console.log("Provider   Key       Period  Used      Limit     Per day   Runs out     Provider says");
-	console.log("---------  --------  ------  --------  --------  --------  -----------  ------------------------------");
+	console.log(`${"Provider".padEnd(PROVIDER_WIDTH)}  Key       Period  Used      Limit     Per day   Runs out     Provider says`);
+	console.log(`${"-".repeat(PROVIDER_WIDTH)}  --------  ------  --------  --------  --------  -----------  ------------------------------`);
 	for (const r of rows) {
 		let said = r.live?.text || "";
 		if (r.live?.error) said = `error: ${r.live.error}`;
 		console.log(
 			[
-				r.provider.padEnd(9),
+				r.provider.padEnd(PROVIDER_WIDTH),
 				r.keyId.padEnd(8),
 				(r.period || "-").padEnd(6),
 				formatAmount(r.used, r.unit).padEnd(8),
