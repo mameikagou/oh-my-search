@@ -55,7 +55,7 @@ export function assertHttpUrl(rawUrl, { allowCredentials = false } = {}) {
 
 /** Replace `user:pass@` in anything URL-shaped with `***@` (for error messages and logs). */
 export function redactUrlCredentials(text) {
-	return String(text ?? "").replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
+	return String(text ?? "").replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]*@/gi, "$1***@");
 }
 
 /** True for http(s) URLs only — result links with javascript:, data:, file: … schemes are dropped. */
@@ -133,6 +133,8 @@ export function isPrivateIp(ip) {
 	const v4At = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
 	if (g.slice(0, 6).every((x) => x === 0)) return g[6] === 0 && g[7] <= 1 ? true : isPrivateIpv4(v4At(g[6], g[7])); // ::, ::1, ::a.b.c.d
 	if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return isPrivateIpv4(v4At(g[6], g[7])); // ::ffff:a.b.c.d
+	if (g.slice(0, 4).every((x) => x === 0) && g[4] === 0xffff && g[5] === 0) return isPrivateIpv4(v4At(g[6], g[7])); // ::ffff:0:a.b.c.d (RFC 2765)
+	if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard (RFC 6666)
 	if (g[0] === 0x64 && g[1] === 0xff9b) return isPrivateIpv4(v4At(g[6], g[7])); // NAT64
 	if (g[0] === 0x2002) return isPrivateIpv4(v4At(g[1], g[2])); // 6to4
 	if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7

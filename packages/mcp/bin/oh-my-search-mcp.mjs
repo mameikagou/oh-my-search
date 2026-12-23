@@ -82,12 +82,16 @@ for (let i = 0; i < argv.length; i++) {
 		process.exit(0);
 	} else if (a === "--tools") {
 		toolsSpec = argv[++i];
-		if (toolsSpec === undefined) {
+		if (toolsSpec === undefined || !toolsSpec.trim() || toolsSpec.startsWith("-")) {
 			console.error("--tools needs a value, e.g. --tools search,fetch");
 			process.exit(2);
 		}
 	} else if (a.startsWith("--tools=")) {
 		toolsSpec = a.slice("--tools=".length);
+		if (!toolsSpec.trim()) {
+			console.error("--tools needs a value, e.g. --tools search,fetch");
+			process.exit(2);
+		}
 	} else {
 		console.error(`Unknown option: ${a}\n\n${HELP}`);
 		process.exit(2);

@@ -41,18 +41,20 @@ export function writeJsonFileAtomic(file, data, { pretty = false } = {}) {
 }
 
 const LOCK_STALE_MS = 5_000;
-const LOCK_WAIT_MS = 250;
+const LOCK_WAIT_MS = 500;
 const STRICT_LOCK_WAIT_MS = 2_000;
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 const sleepSync = (ms) => Atomics.wait(sleepBuffer, 0, 0, ms);
 
 /**
  * Best-effort cross-process lock (`<file>.lock`, created with O_EXCL). Waits up to waitMs; a lock older than
- * LOCK_STALE_MS (crashed holder) is broken. Returns a release function, or null when the lock could not be taken.
+ * LOCK_STALE_MS (crashed holder) is broken. Each lock stores a unique ownership token so a slow holder can
+ * never unlink another process's replacement lock. Returns a release function, or null when the lock could not be taken.
  */
 function acquireLock(file, waitMs = LOCK_WAIT_MS) {
 	const lock = `${file}.lock`;
 	const deadline = Date.now() + waitMs;
+	const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
 	try {
 		fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	} catch {
@@ -61,12 +63,16 @@ function acquireLock(file, waitMs = LOCK_WAIT_MS) {
 	for (;;) {
 		try {
 			const fd = fs.openSync(lock, "wx", 0o600);
-			fs.closeSync(fd);
+			try {
+				fs.writeFileSync(fd, token);
+			} finally {
+				fs.closeSync(fd);
+			}
 			return () => {
 				try {
-					fs.unlinkSync(lock);
+					if (fs.readFileSync(lock, "utf8") === token) fs.unlinkSync(lock);
 				} catch {
-					// already gone
+					// already gone or replaced
 				}
 			};
 		} catch (err) {
@@ -115,8 +121,9 @@ function readJsonFileStrict(file) {
  */
 export function updateJsonFile(file, mutator, { strict = false, pretty = false } = {}) {
 	const release = acquireLock(file, strict ? STRICT_LOCK_WAIT_MS : LOCK_WAIT_MS);
-	if (strict && !release) {
-		throw new Error(`Could not lock ${file} for update; try again`);
+	if (!release) {
+		if (strict) throw new Error(`Could not lock ${file} for update; try again`);
+		return { ok: false, state: readJsonFile(file) };
 	}
 	try {
 		const current = strict ? readJsonFileStrict(file) : readJsonFile(file);
@@ -126,6 +133,6 @@ export function updateJsonFile(file, mutator, { strict = false, pretty = false }
 		if (strict && !ok) throw new Error(`Could not write ${file}`);
 		return { ok, state: next };
 	} finally {
-		release?.();
+		release();
 	}
 }

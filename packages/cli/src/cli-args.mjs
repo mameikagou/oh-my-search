@@ -225,11 +225,21 @@ export function parseArgs(argv, spec, options = {}) {
 			continue;
 		}
 
+		const isKnownOptionToken = (tok) => {
+			if (tok === "--" || tok === "-h" || tok === "--help") return true;
+			if (boolFlags.has(tok) || valueFlags.has(tok) || Object.hasOwn(aliases, tok)) return true;
+			if (tok.startsWith("--") && tok.includes("=")) {
+				const k = tok.slice(0, tok.indexOf("="));
+				return boolFlags.has(k) || valueFlags.has(k);
+			}
+			return false;
+		};
+
 		if (Object.hasOwn(aliases, arg)) {
 			const long = aliases[arg];
 			const next = argv[i + 1];
 			if (!spec.lenient) {
-				if (next === undefined || !String(next).trim()) return fail(`Missing value for ${arg}`);
+				if (next === undefined || !String(next).trim() || isKnownOptionToken(String(next))) return fail(`Missing value for ${arg}`);
 				flags[long] = String(next);
 				i++;
 				continue;
@@ -270,7 +280,7 @@ export function parseArgs(argv, spec, options = {}) {
 				}
 				return fail(`Missing value for ${arg}`);
 			}
-			if (!String(next).trim()) return fail(`Missing value for ${arg}`);
+			if (!String(next).trim() || (!spec.lenient && isKnownOptionToken(String(next)))) return fail(`Missing value for ${arg}`);
 			setValue(arg, String(next));
 			i++;
 			continue;

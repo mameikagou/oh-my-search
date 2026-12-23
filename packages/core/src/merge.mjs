@@ -33,9 +33,18 @@ function hostMatches(host, list) {
 
 const DAY_MS = 86400 * 1000;
 export const FUTURE_SKEW_MS = 60_000;
+const DATE_ONLY_FUTURE_SKEW_MS = 14 * 3_600_000;
 
 function hitDate(hit) {
 	return hit.publishedAt || hit.updatedAt || "";
+}
+
+function isFutureDate(date, now = Date.now()) {
+	if (!date) return false;
+	const time = Date.parse(date);
+	if (!Number.isFinite(time)) return false;
+	const skew = date.length === 10 ? DATE_ONLY_FUTURE_SKEW_MS : FUTURE_SKEW_MS;
+	return time > now + skew;
 }
 
 /**
@@ -44,12 +53,11 @@ function hitDate(hit) {
  */
 export function recencyBucket(hit, cutoffIso, now = Date.now()) {
 	const date = hitDate(hit);
-	const time = Date.parse(date);
-	if (time > now + FUTURE_SKEW_MS) return 2;
+	if (isFutureDate(date, now)) return 2;
 	if (!cutoffIso) return 0;
 	if (!date) return 1;
 	if (date.length === 10) return date >= cutoffIso.slice(0, 10) ? 0 : 2;
-	return time >= Date.parse(cutoffIso) ? 0 : 2;
+	return Date.parse(date) >= Date.parse(cutoffIso) ? 0 : 2;
 }
 
 /** Tier offset that keeps every stale hit behind every in-window / undated hit, whatever prefer/path bonuses apply. */
@@ -122,11 +130,19 @@ export function rankHits(hits, opts = {}) {
 	return entries.map((t) => t.h);
 }
 
+function sortTime(hit, now) {
+	const date = hitDate(hit);
+	const time = Date.parse(date) || 0;
+	if (!time) return 0;
+	if (date.length === 10) {
+		if (time > now + DATE_ONLY_FUTURE_SKEW_MS) return 0;
+		return Math.min(time, now);
+	}
+	return time > now + FUTURE_SKEW_MS ? 0 : time;
+}
+
 export function newestFirst(a, b, now = Date.now()) {
-	const first = Date.parse(hitDate(a)) || 0;
-	const second = Date.parse(hitDate(b)) || 0;
-	const upper = now + FUTURE_SKEW_MS;
-	return (second > upper ? 0 : second) - (first > upper ? 0 : first);
+	return sortTime(b, now) - sortTime(a, now);
 }
 
 /**
@@ -142,14 +158,18 @@ export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
 	const cutoff = recencyToIsoTimestamp(recency, now);
 	if (!cutoff || !hits?.length) return hits;
 	const isStale = (h) => recencyBucket(h, cutoff, now) === 2;
+	const isFuture = (h) => isFutureDate(hitDate(h), now);
 	const mark = (h) => (isStale(h) ? { ...h, recencyBackfilled: true } : h);
 	const fresh = hits.filter((h) => !isStale(h));
-	if (!fresh.length) return hits.map(mark);
+	if (!fresh.length) {
+		const nonFuture = hits.filter((h) => !isFuture(h));
+		return (nonFuture.length ? nonFuture : hits).map(mark);
+	}
 	const enough = Math.min(Math.max(1, Number(limit) || 1), 3);
 	if (fresh.length >= enough) return fresh;
 	const cutoffMs = Date.parse(cutoff);
 	const floor = new Date(cutoffMs - Math.max(now - cutoffMs, 7 * DAY_MS)).toISOString().slice(0, 10);
-	return hits.filter((h) => !isStale(h) || hitDate(h) >= floor).map(mark);
+	return hits.filter((h) => !isStale(h) || (!isFuture(h) && hitDate(h) >= floor)).map(mark);
 }
 
 /** `…/llms.txt` and `…/llms-full.txt`: whole-site dumps written for crawlers, rarely the page a reader wants. */
@@ -569,7 +589,8 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	const byKey = new Map();
 	const orders = sourceResults.map(() => []);
 	const { news, recency, now, sort } = options.rank || {};
-	const newsCutoff = news && recencyToIsoTimestamp(recency, now);
+	const cutoff = recencyToIsoTimestamp(recency, now);
+	const newsCutoff = news && cutoff;
 	// RSS 的跳转链接和原文 URL 不同。先按媒体和标题找到原文，再共用 URL 合并逻辑。
 	const headlineKey = (hit, title = hit.title) => `${baseHostOfHit(hit)}|${normalizeTitleFingerprint(title) || title.toLowerCase()}`;
 	const originals = new Map();
@@ -577,6 +598,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		for (const sr of sourceResults) {
 			for (const hit of sr.hits || []) {
 				if (hit.publisherHost || !hit.title) continue;
+				if (cutoff && hitDate(hit) && recencyBucket(hit, cutoff, now) !== 0) continue;
 				originals.set(headlineKey(hit), hit.url);
 				originals.set(headlineKey(hit, hit.title.replace(TITLE_SUFFIX, "")), hit.url);
 			}
@@ -718,13 +740,12 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	if (options.rank) {
 		const entries = computeRankedEntries(picked, options.rank);
 		if (maxPerHost > 0) {
-			// 同组内先挑不同站点，入选后按原排序展示，避免时间重排让降权页越过正文。
+			// 跨组共享单站配额，同组内先挑不同站点，入选后按原排序展示，避免时间重排让降权页越过正文。
 			for (const [order, entry] of entries.entries()) {
 				const host = baseHostOfHit(entry.h);
-				const key = `${entry.band}:${host}`;
-				const count = hostCounts.get(key) || 0;
+				const count = host ? hostCounts.get(host) || 0 : 0;
 				entry.overflow = Number(Boolean(host) && count >= maxPerHost);
-				hostCounts.set(key, count + 1);
+				if (host) hostCounts.set(host, count + 1);
 				entry.h._order = order;
 			}
 			entries.sort((a, b) => a.band - b.band || a.overflow - b.overflow);

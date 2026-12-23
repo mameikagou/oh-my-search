@@ -77,7 +77,16 @@ function headingTitle(raw) {
 	if (end < t.length && (end === 0 || /[ \t]/.test(t[end - 1]))) t = t.slice(0, end).trimEnd();
 	return t;
 }
-const FENCE_RE = /^\s*(```|~~~)/;
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
+
+function isClosingFence(line, fence) {
+	const trimmed = line.trim();
+	if (trimmed.length < fence.length || !trimmed.startsWith(fence)) return false;
+	for (let i = fence.length; i < trimmed.length; i++) {
+		if (trimmed[i] !== fence[0]) return false;
+	}
+	return true;
+}
 
 /**
  * Split Markdown into blocks with heading breadcrumbs and char offsets.
@@ -110,14 +119,14 @@ export function splitMarkdownBlocks(markdown) {
 
 		if (fence) {
 			append(line, lineStart);
-			if (line.trim().startsWith(fence)) {
+			if (isClosingFence(line, fence)) {
 				fence = null;
 				flush();
 			}
 			continue;
 		}
 		const fm = line.match(FENCE_RE);
-		if (fm) {
+		if (fm && !(fm[1][0] === "`" && line.slice(fm[0].length).includes("`"))) {
 			flush();
 			fence = fm[1];
 			append(line, lineStart);

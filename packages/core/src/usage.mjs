@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { getCacheDir, PROVIDER_CATALOG } from "./config.mjs";
 import { providerKeyId } from "./health.mjs";
-import { fetchText } from "./http.mjs";
+import { BOT_USER_AGENT, fetchText } from "./http.mjs";
 import { resolveGithubToken } from "./providers/github-fetch.mjs";
 import { readJsonFile, updateJsonFile } from "./state-file.mjs";
 
@@ -105,7 +105,12 @@ export function projectRunOut({ limit, used, perDay, period }, now = Date.now())
 }
 
 async function getJson(url, headers, signal) {
-	const { response, body } = await fetchText(url, { headers: { accept: "application/json", ...headers }, timeoutMs: 8000, signal });
+	const { response, body } = await fetchText(url, {
+		headers: { accept: "application/json", ...headers },
+		timeoutMs: 8000,
+		redirect: "error",
+		signal,
+	});
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 	return JSON.parse(body);
 }
@@ -140,7 +145,8 @@ const LIVE_USAGE = {
 		return { used: null, limit: null, text: info ? `balance ${info.total_balance} ${info.currency}` : "balance unknown" };
 	},
 	async github(key, signal) {
-		const json = await getJson("https://api.github.com/rate_limit", key ? { authorization: `Bearer ${key}` } : {}, signal);
+		const headers = { "user-agent": BOT_USER_AGENT, ...(key ? { authorization: `Bearer ${key}` } : {}) };
+		const json = await getJson("https://api.github.com/rate_limit", headers, signal);
 		const core = json?.resources?.core || {};
 		const limit = Number(core.limit);
 		const remaining = Number(core.remaining);
@@ -153,6 +159,7 @@ const LIVE_USAGE = {
 /** @returns {Promise<Record<string, { used: number|null, limit: number|null, text: string } | { error: string }>>} */
 export async function fetchLiveUsage(config, { signal, githubToken = "" } = {}) {
 	const jobs = Object.entries(LIVE_USAGE).flatMap(([id, fn]) => {
+		if (id === "deepseek" && config?.deepseek?.keySource === "env-generic") return [];
 		const key = id === "github" ? githubToken : config?.keys?.[id];
 		if (!key && id !== "github") return [];
 		return [

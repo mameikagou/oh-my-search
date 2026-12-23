@@ -10,12 +10,14 @@ import { CORE_VERSION } from "./version.mjs";
 export const wireStore = createStore({ namespace: "wire", ttlMs: 30_000 });
 
 function normalizeTicker(value) {
-	return String(value || "").trim().toUpperCase().replace(/\.(US|O|OQ|N|K|A|HK|SH|SZ)$/, "");
+	return String(value || "").trim().toUpperCase().replace(/\.(US|O|OQ|N|K|HK|SH|SZ|SS)$/, "");
 }
 
 function yahooSymbol(symbol) {
-	if (/\.(HK|T|L|SS)$/.test(symbol)) return symbol;
-	return normalizeTicker(symbol).replace(/^([A-Z0-9]+)\.([A-Z])$/, "$1-$2");
+	const upper = String(symbol || "").trim().toUpperCase();
+	if (/\.SH$/.test(upper)) return `${upper.slice(0, -3)}.SS`;
+	if (/\.(HK|T|L|SS|SZ)$/.test(upper)) return upper;
+	return normalizeTicker(upper).replace(/^([A-Z0-9]+)\.([A-Z])$/, "$1-$2");
 }
 
 const CASHTAG_RE = /(?<![A-Za-z0-9$])\$([A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*)(?![A-Za-z0-9])/g;
@@ -64,8 +66,10 @@ function wireRequests({ lang, source, ticker, key, minutes }) {
 		},
 		finnhub: { lang: "en", url: "https://finnhub.io/api/v1/news?category=general", headers: { "X-Finnhub-Token": key } },
 	};
-	if (source) feeds["wscn-us"] = wscn("us-stock-channel");
-	const names = source ? String(source).toLowerCase().split(",").map((s) => s.trim()).filter(Boolean) : Object.keys(feeds);
+	const hasExplicitSource = source !== undefined && source !== "";
+	if (hasExplicitSource) feeds["wscn-us"] = wscn("us-stock-channel");
+	const names = hasExplicitSource ? String(source).toLowerCase().split(",").map((s) => s.trim()).filter(Boolean) : Object.keys(feeds);
+	if (hasExplicitSource && !names.length) throw new RangeError("Unknown wire source: empty --source");
 	const requests = [];
 	const warnings = [];
 	for (const name of new Set(names)) {
@@ -96,7 +100,12 @@ function wireRequests({ lang, source, ticker, key, minutes }) {
 }
 
 async function fetchWire({ name, url, headers, symbol }, signal) {
-	const { response, body } = await fetchText(url, { headers: { "user-agent": USER_AGENT, ...headers }, timeoutMs: 8000, signal });
+	const { response, body } = await fetchText(url, {
+		headers: { "user-agent": USER_AGENT, ...headers },
+		timeoutMs: 8000,
+		...(name === "finnhub" ? { redirect: "error" } : {}),
+		signal,
+	});
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 	if (name === "financialjuice" || name === "yahoo") {
 		const items = parseRssItems(body);
@@ -108,13 +117,15 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 	}
 	const json = JSON.parse(body);
 	if (name === "jin10") {
-		return json.data.filter((row) => row.type === 0 && !row.extras?.ad && row.data?.content).map((row) => ({
+		if (!Array.isArray(json?.data)) throw new Error(json?.message || "Invalid Jin10 response");
+		return json.data.filter((row) => row?.type === 0 && !row.extras?.ad && row.data?.content && typeof row.time === "string").map((row) => ({
 			title: row.data.content, important: row.important === 1,
 			time: `${row.time.replace(" ", "T")}+08:00`,
 			url: row.data.source_link || (row.id && `https://flash.jin10.com/detail/${row.id}`),
 		}));
 	}
 	if (name === "wscn" || name === "wscn-us") {
+		if (!Array.isArray(json?.data?.items)) throw new Error(json?.message || "Invalid WSCN response");
 		return json.data.items.map((row) => {
 			const body = cleanSnippet(row.content_text || row.content);
 			let title = cleanSnippet(row.title);
@@ -128,7 +139,8 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 		});
 	}
 	if (name === "treeofalpha") {
-		return json.filter((row) => row.repeatOf == null && row.old !== true).map((row) => {
+		if (!Array.isArray(json)) throw new Error(json?.error || json?.message || "Invalid TreeofAlpha response");
+		return json.filter((row) => row && row.repeatOf == null && row.old !== true).map((row) => {
 			const title = row.title || row.body;
 			let lang = "en";
 			if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F\u3040-\u30FF]/.test(title)) lang = "other";
@@ -140,6 +152,7 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 			};
 		});
 	}
+	if (!Array.isArray(json)) throw new Error(json?.error || "Invalid Finnhub response");
 	return json.map((row) => ({ title: row.headline, url: row.url, time: row.datetime, origin: row.source, ticker: symbol }));
 }
 
@@ -171,6 +184,7 @@ function mergeWire(hits) {
 }
 
 export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "", source, num = 30, config = loadConfig(), signal, noCache = false } = {}) {
+	signal?.throwIfAborted();
 	if (!Number.isSafeInteger(minutes) || minutes < 0) throw new RangeError("--minutes must be a non-negative integer");
 	if (!Number.isInteger(num) || num < 1 || num > 100) throw new RangeError("--num must be between 1 and 100");
 	if (!["all", "en", "zh"].includes(lang)) throw new RangeError("--lang must be en, zh or all");
@@ -179,7 +193,10 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 	const results = await Promise.allSettled(requests.map((req) => {
 		const key = req.name === "finnhub" ? `${req.url}|${providerKeyId(req.name, config)}` : req.url;
 		const cached = !noCache && wireStore.get(key);
-		if (cached) return cached.value;
+		if (cached) {
+			signal?.throwIfAborted();
+			return cached.value;
+		}
 		const load = async () => {
 			const rows = await fetchWire(req, signal);
 			wireStore.set(key, rows);
@@ -187,13 +204,14 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 		};
 		return signal ? load() : wireStore.coalesce(key, load);
 	}));
+	signal?.throwIfAborted();
 	const now = Date.now();
 	const errors = [];
 	const hits = [];
 	for (const [index, result] of results.entries()) {
 		const { name, lang: feedLang, symbol } = requests[index];
 		if (result.status === "rejected") {
-			errors.push(`${name}${symbol ? ` (${symbol})` : ""}: ${result.reason.message}`);
+			errors.push(`${name}${symbol ? ` (${symbol})` : ""}: ${result.reason?.message || String(result.reason)}`);
 			continue;
 		}
 		for (const row of result.value) {

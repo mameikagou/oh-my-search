@@ -199,6 +199,12 @@ export function createStore(options = {}) {
 			if (bytes > maxEntryBytes) return false;
 			memorySet(key, { storedAt, value, bytes, ttlMs: entryTtl, memoryOnly: opts.disk === false });
 			if (opts.disk !== false) diskSet(key, { json });
+			else {
+				// Prevent a stale public disk copy from resurrecting after memory eviction or across processes.
+				try {
+					fs.unlinkSync(fileFor(key));
+				} catch {}
+			}
 			return true;
 		},
 		delete(key) {

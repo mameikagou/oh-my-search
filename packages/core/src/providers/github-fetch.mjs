@@ -202,7 +202,22 @@ function loadRateState() {
 	return readJsonFile(stateFile());
 }
 
-function recordRate(authKind, headers) {
+function tokenRateKey(token) {
+	return token ? `auth:${createHash("sha256").update(token).digest("hex").slice(0, 16)}` : "anon";
+}
+
+function isAbortError(signal, err) {
+	return Boolean(signal?.aborted || err?.name === "AbortError");
+}
+
+function ignoreNonAbort(signal, fallback) {
+	return (err) => {
+		if (isAbortError(signal, err)) throw err;
+		return typeof fallback === "function" ? fallback(err) : fallback;
+	};
+}
+
+function recordRate(rateKey, headers) {
 	// A missing header must stay "unknown" — Number(null) would read as 0 and fake an exhausted quota.
 	const rawRemaining = headers?.get?.("x-ratelimit-remaining");
 	const remaining = rawRemaining == null || rawRemaining === "" ? NaN : Number(rawRemaining);
@@ -211,7 +226,7 @@ function recordRate(authKind, headers) {
 	const resource = String(headers?.get?.("x-ratelimit-resource") || "core");
 	if (!Number.isFinite(remaining) || resource !== "core") return null;
 	const entry = { remaining, reset: Number.isFinite(reset) ? reset : 0, limit: Number.isFinite(limit) ? limit : 0, at: Date.now() };
-	updateJsonFile(stateFile(), (state) => ({ ...state, [authKind]: entry })); // non-fatal on failure
+	updateJsonFile(stateFile(), (state) => ({ ...state, [rateKey]: entry })); // non-fatal on failure
 	return entry;
 }
 
@@ -254,31 +269,32 @@ async function resolveRepoPublic(route, ctx) {
 		const isPublic = repo?.private === false;
 		recordRepoPublic(route.owner, route.repo, isPublic);
 		return isPublic;
-	} catch {
+	} catch (err) {
+		if (isAbortError(ctx.signal, err)) throw err;
 		return false;
 	}
 }
 
-/** Known remaining REST quota for this auth kind, or Infinity when unknown/expired. */
-export function knownRemaining(authKind) {
-	const entry = loadRateState()[authKind];
+/** Known remaining REST quota for this rate key ("anon" or "auth:<fingerprint>"), or Infinity when unknown/expired. */
+export function knownRemaining(rateKey) {
+	const entry = loadRateState()[rateKey];
 	if (!entry || !Number.isFinite(entry.remaining)) return Infinity;
 	if (entry.reset && entry.reset * 1000 <= Date.now()) return Infinity;
 	return entry.remaining;
 }
 
-function resetLabel(authKind) {
-	const entry = loadRateState()[authKind];
+function resetLabel(rateKey) {
+	const entry = loadRateState()[rateKey];
 	if (!entry?.reset) return "";
 	const d = new Date(entry.reset * 1000);
 	return ` (resets ${d.toISOString().slice(11, 16)} UTC)`;
 }
 
-function quotaError(authKind) {
+function quotaError(authKind, rateKey = authKind) {
 	const hint = authKind === "anon"
 		? "anonymous limit is 60 req/h; set GITHUB_TOKEN (or OMS_GITHUB_USE_GH_CLI=1 to reuse a gh login) for 5,000/h"
 		: "authenticated quota exhausted";
-	return new GithubQuotaError(`GitHub API quota low${resetLabel(authKind)}: ${hint}`);
+	return new GithubQuotaError(`GitHub API quota low${resetLabel(rateKey)}: ${hint}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -312,7 +328,7 @@ export function _setGithubEtagStore(store) {
 
 function etagKey(apiPath, ctx) {
 	// Responses differ per identity (private repos, permissions): key by a token fingerprint, never the token.
-	const who = ctx.token ? `auth:${createHash("sha256").update(ctx.token).digest("hex").slice(0, 16)}` : "anon";
+	const who = ctx.rateKey || tokenRateKey(ctx.token);
 	return `${who}|${apiPath}`;
 }
 
@@ -329,7 +345,7 @@ async function ghApi(apiPath, ctx) {
 		signal: ctx.signal,
 	});
 	ctx.calls++;
-	const rate = recordRate(ctx.authKind, response.headers);
+	const rate = recordRate(ctx.rateKey, response.headers);
 	if (rate) ctx.remaining = rate.remaining;
 	if (response.status === 304 && prior) {
 		// Unchanged. GitHub doesn't charge an authorized 304 against the rate limit (anonymous ones still count).
@@ -337,7 +353,7 @@ async function ghApi(apiPath, ctx) {
 		return JSON.parse(prior.body);
 	}
 	if (response.status === 403 || response.status === 429) {
-		if (rate && rate.remaining <= 0) throw quotaError(ctx.authKind);
+		if (rate && rate.remaining <= 0) throw quotaError(ctx.authKind, ctx.rateKey);
 		throw new Error(`GitHub API HTTP ${response.status}: ${body.slice(0, 160)}`);
 	}
 	if (response.status === 404) {
@@ -369,7 +385,7 @@ async function ghApiRaw(apiPath, ctx) {
 		signal: ctx.signal,
 	});
 	ctx.calls++;
-	const rate = recordRate(ctx.authKind, response.headers);
+	const rate = recordRate(ctx.rateKey, response.headers);
 	if (rate) ctx.remaining = rate.remaining;
 	if (!response.ok) return null;
 	return body.replace(/\r\n?/g, "\n");
@@ -465,12 +481,12 @@ const ROLE_FOOTNOTE =
 
 async function fetchLatestComments(ctx, base, count) {
 	if (!count) return { comments: [], note: "" };
-	if (!canAfford(ctx, 1)) return { comments: [], note: `(comments skipped: GitHub API quota low${resetLabel(ctx.authKind)})` };
+	if (!canAfford(ctx, 1)) return { comments: [], note: `(comments skipped: GitHub API quota low${resetLabel(ctx.rateKey)})` };
 	const lastPage = Math.max(1, Math.ceil(count / COMMENTS_PER_PAGE));
 	const last = await ghApi(`${base}/comments?per_page=${COMMENTS_PER_PAGE}&page=${lastPage}`, ctx);
 	let comments = Array.isArray(last) ? last : [];
 	if (comments.length < 5 && lastPage > 1 && canAfford(ctx, 1)) {
-		const prev = await ghApi(`${base}/comments?per_page=${COMMENTS_PER_PAGE}&page=${lastPage - 1}`, ctx).catch(() => []);
+		const prev = await ghApi(`${base}/comments?per_page=${COMMENTS_PER_PAGE}&page=${lastPage - 1}`, ctx).catch(ignoreNonAbort(ctx.signal, []));
 		if (Array.isArray(prev)) comments = [...prev, ...comments];
 	}
 	return { comments, note: "" };
@@ -628,7 +644,7 @@ async function fetchTree(route, ctx, auth) {
 	);
 	const readmeItem = readmes.find((e) => /^readme\.md$/i.test(e.name)) || readmes[0] || null;
 	const rawReadme = readmeItem?.path
-		? await fetchRawGithubFile(route.owner, route.repo, `${resolvedRef}/${readmeItem.path}`, auth, ctx.signal).catch(() => null)
+		? await fetchRawGithubFile(route.owner, route.repo, `${resolvedRef}/${readmeItem.path}`, auth, ctx.signal).catch(ignoreNonAbort(ctx.signal, null))
 		: null;
 
 	const header = [
@@ -698,13 +714,15 @@ async function fetchUser(route, ctx, auth) {
 	const readmePath = isOrg ? "HEAD/profile/README.md" : "HEAD/README.md";
 	let reposError = "";
 	const [rawRepos, rawReadme] = await Promise.all([
-		ghApi(`/users/${ownerEnc}/repos?sort=pushed&per_page=30`, ctx).catch((err) => {
-			reposError = err?.message || String(err);
-			return null;
-		}),
+		ghApi(`/users/${ownerEnc}/repos?sort=pushed&per_page=30`, ctx).catch(
+			ignoreNonAbort(ctx.signal, (err) => {
+				reposError = err?.message || String(err);
+				return null;
+			}),
+		),
 		// GitHub only renders profile READMEs from public repos; always fetch anonymously so a private
 		// <owner>/<owner> repo can never leak via token retry into a disk-cached knownPublic page.
-		fetchRawGithubFile(route.owner, readmeRepo, readmePath, { token: "" }, ctx.signal).catch(() => null),
+		fetchRawGithubFile(route.owner, readmeRepo, readmePath, { token: "" }, ctx.signal).catch(ignoreNonAbort(ctx.signal, null)),
 	]);
 	const repos = Array.isArray(rawRepos) ? rawRepos.filter((r) => r && !r.private) : [];
 	const login = user.login || route.owner;
@@ -757,11 +775,11 @@ async function fetchRepo(route, ctx, auth) {
 	const repoEnc = encodeURIComponent(route.repo);
 	const [repo, rawReadme] = await Promise.all([
 		ghApi(`/repos/${ownerEnc}/${repoEnc}`, ctx),
-		fetchRawGithubFile(route.owner, route.repo, "HEAD/README.md", auth, ctx.signal).catch(() => null),
+		fetchRawGithubFile(route.owner, route.repo, "HEAD/README.md", auth, ctx.signal).catch(ignoreNonAbort(ctx.signal, null)),
 	]);
 	let readmeBody = rawReadme?.ok ? rawReadme.body : "";
 	if (!readmeBody && canAfford(ctx, 1)) {
-		readmeBody = (await ghApiRaw(`/repos/${ownerEnc}/${repoEnc}/readme`, ctx).catch(() => "")) || "";
+		readmeBody = (await ghApiRaw(`/repos/${ownerEnc}/${repoEnc}/readme`, ctx).catch(ignoreNonAbort(ctx.signal, ""))) || "";
 	}
 
 	const fullName = repo.full_name || `${route.owner}/${route.repo}`;
@@ -819,10 +837,12 @@ async function fetchIssue(route, ctx) {
 		return fetchPull({ ...route, kind: "pull" }, ctx);
 	}
 	// Comments are secondary: a 502 on the comments page must not lose the issue itself (same as PRs).
-	const { comments, note } = await fetchLatestComments(ctx, base, issue.comments || 0).catch((e) => ({
-		comments: [],
-		note: `(comments unavailable: ${e.message})`,
-	}));
+	const { comments, note } = await fetchLatestComments(ctx, base, issue.comments || 0).catch(
+		ignoreNonAbort(ctx.signal, (e) => ({
+			comments: [],
+			note: `(comments unavailable: ${e.message})`,
+		})),
+	);
 	const state = issue.state === "closed"
 		? `closed${issue.state_reason ? ` (${issue.state_reason.replace(/_/g, " ")})` : ""}`
 		: `open${issue.state_reason === "reopened" ? " (reopened)" : ""}`;
@@ -859,7 +879,11 @@ async function fetchPull(route, ctx) {
 	const commitCount = Math.min(250, pr.commits || 0);
 
 	const tasks = [];
-	tasks.push(fetchLatestComments(ctx, issueBase, pr.comments || 0).catch((e) => ({ comments: [], note: `(comments unavailable: ${e.message})` })));
+	tasks.push(
+		fetchLatestComments(ctx, issueBase, pr.comments || 0).catch(
+			ignoreNonAbort(ctx.signal, (e) => ({ comments: [], note: `(comments unavailable: ${e.message})` })),
+		),
+	);
 	if (commitCount && canAfford(ctx, 2)) {
 		const page = Math.max(1, Math.ceil(commitCount / 100));
 		const commitsPage = (n) => ghApi(`${repoBase}/pulls/${route.number}/commits?per_page=100&page=${n}`, ctx);
@@ -868,19 +892,23 @@ async function fetchPull(route, ctx) {
 				.then(async (last) => {
 					// A short last page (e.g. commit 101 alone on page 2) would hide the recent history: add the page before.
 					if (Array.isArray(last) && last.length < 10 && page > 1 && canAfford(ctx, 2)) {
-						const prev = await commitsPage(page - 1).catch(() => null);
+						const prev = await commitsPage(page - 1).catch(ignoreNonAbort(ctx.signal, null));
 						if (Array.isArray(prev)) return [...prev, ...last];
 					}
 					return last;
 				})
-				.catch(() => null),
+				.catch(ignoreNonAbort(ctx.signal, null)),
 		);
 	} else {
 		tasks.push(Promise.resolve(null));
 	}
 	// Reviews are a 4th call: only when quota is comfortable.
 	const reviewsAffordable = ctx.authKind !== "anon" || canAfford(ctx, 20);
-	tasks.push(reviewsAffordable ? ghApi(`${repoBase}/pulls/${route.number}/reviews?per_page=100`, ctx).catch(() => null) : Promise.resolve(null));
+	tasks.push(
+		reviewsAffordable
+			? ghApi(`${repoBase}/pulls/${route.number}/reviews?per_page=100`, ctx).catch(ignoreNonAbort(ctx.signal, null))
+			: Promise.resolve(null),
+	);
 	const [{ comments, note }, commits, reviews] = await Promise.all(tasks);
 
 	const state = pr.merged || pr.merged_at
@@ -1056,13 +1084,15 @@ export async function fetchGithub(url, opts = {}) {
 	if (route.kind === "blob") return fetchBlob(route, auth, signal);
 
 	const authKind = auth.token ? "auth" : "anon";
+	const rateKey = tokenRateKey(auth.token);
 	const ctx = {
 		token: auth.token,
 		authKind,
+		rateKey,
 		signal,
 		calls: 0,
 		etagHits: 0,
-		remaining: knownRemaining(authKind),
+		remaining: knownRemaining(rateKey),
 		owner: route.owner,
 		repo: route.repo,
 		alwaysPublic: route.kind === "user",
@@ -1070,19 +1100,19 @@ export async function fetchGithub(url, opts = {}) {
 
 	if (route.kind === "user") {
 		const need = route.reposOnly ? 1 : 2;
-		if (!canAfford(ctx, need)) throw quotaError(authKind);
+		if (!canAfford(ctx, need)) throw quotaError(authKind, rateKey);
 		const res = await fetchUser(route, ctx, auth);
 		return finalize(res, ctx, auth, null, route);
 	}
 
 	if (route.kind === "repo") {
-		if (!canAfford(ctx, 2)) throw quotaError(authKind);
+		if (!canAfford(ctx, 2)) throw quotaError(authKind, rateKey);
 		const res = await fetchRepo(route, ctx, auth);
 		return finalize(res, ctx, auth, null, route);
 	}
 
 	if (route.kind === "tree") {
-		if (!canAfford(ctx, 1)) throw quotaError(authKind);
+		if (!canAfford(ctx, 1)) throw quotaError(authKind, rateKey);
 		const visibility = auth.token ? resolveRepoPublic(route, ctx) : null;
 		try {
 			const res = await fetchTree(route, ctx, auth);
@@ -1108,7 +1138,7 @@ export async function fetchGithub(url, opts = {}) {
 	}
 
 	// Issue needs ≥1 call (2 with comments), PR ≥1 (3 typical). Refuse early when clearly out of quota.
-	if (!canAfford(ctx, 1)) throw quotaError(authKind);
+	if (!canAfford(ctx, 1)) throw quotaError(authKind, rateKey);
 	// With a token, issue payloads can't tell public from private (PRs carry base.repo.private).
 	const visibility = auth.token && route.kind !== "pull" ? resolveRepoPublic(route, ctx) : null;
 	let res;
