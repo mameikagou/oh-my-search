@@ -72,7 +72,7 @@ Examples:
   ${NAME} fetch <url> --objective "refund policy"   # only the relevant passages
   ${NAME} providers disable <id>                    # manually exclude a source from auto routing
 
-Leave --provider unset: auto already routes X posts, GitHub profile/repo/issue/PR/release/file URLs and JS-heavy pages.
+Leave --provider unset: auto already routes X posts, GitHub profile/repo/tree/issue/PR/release/file URLs and JS-heavy pages.
 ${KEY_COOLDOWN_HINT}
 MCP server: oh-my-search-mcp (installed alongside), or npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp
 ${HELP_FOOTER}`);
@@ -138,7 +138,7 @@ function printFetchHelp() {
   --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
   -p, --provider <mode>    Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
 
-auto routes X/Twitter posts and GitHub profile/repo/issue/PR/release/file URLs (#L10-L40 anchors) by itself.
+auto routes X/Twitter posts and GitHub profile/repo/tree/issue/PR/release/file URLs (#L10-L40 anchors) by itself.
 
 Examples:
   ${NAME} fetch https://github.com/owner/repo/blob/main/src/index.ts#L10-L60

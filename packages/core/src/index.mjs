@@ -667,7 +667,7 @@ function honorsNoCache(source, config) {
 	return ["local", "jina", "fxtwitter", "github"].includes(source);
 }
 
-function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache, nowMs = Date.now() }) {
+function resolveFetchChain(mode, href, { config, githubRoute, noCache, nowMs = Date.now() }) {
 	if (mode !== "auto") return [mode];
 	const isXStatus = Boolean(parseXStatusUrl(href));
 	const isXDomain = isXDomainUrl(href);
@@ -680,9 +680,7 @@ function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache
 	} else if (githubRoute) {
 		chain = ["github", "local", "keenable", "parallel", "anysearch", "jina"];
 	} else {
-		chain = objective
-			? ["keenable", "parallel", "local", "anysearch", "jina"]
-			: ["local", "keenable", "parallel", "anysearch", "jina"];
+		chain = ["local", "keenable", "parallel", "anysearch", "jina"];
 	}
 	if (noCache && !isXStatus && !isXDomain) {
 		// --no-cache: the caller wants the page as it is now. Remote readers answer from their own index unless we
@@ -890,7 +888,6 @@ export async function fetchPage(url, options = {}) {
 	}
 	const githubRoute = parseGithubUrl(href);
 	const chain = resolveFetchChain(mode, href, {
-		objective: offset === 0 ? objective : undefined,
 		config,
 		githubRoute,
 		noCache: upstreamNoCache,
@@ -910,8 +907,9 @@ export async function fetchPage(url, options = {}) {
 	}
 	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
 
-	// Objective: a cached full copy (or any full document a step returns, e.g. GitHub/local/jina) is answered by the
-	// local BM25 extractor in buildView(). Only an uncached regular page tries remote objective-aware readers first.
+	// Objective: any full document (cached or freshly fetched by local/github/jina) is answered by the local BM25
+	// extractor in buildView(). When local cannot read a page (403/JS-shell), remote objective-aware readers
+	// (keenable/parallel) receive the objective as fallback and return uncached excerpts.
 	const localObjective = Boolean(objective) && offset === 0;
 
 	// Specialized routes (GitHub API / FxTwitter): when they fail and a generic reader answers instead, that answer

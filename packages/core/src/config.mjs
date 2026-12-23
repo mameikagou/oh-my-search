@@ -318,7 +318,7 @@ export const PROVIDER_CATALOG = [
 		configKey: "githubToken",
 		freeQuota: "Keyless: search 10 req/min, REST 60 req/h (GITHUB_TOKEN/GH_TOKEN: 30/min, 5,000/h)",
 		signupUrl: null,
-		note: "Keyless GitHub repo & issue/PR search (auto-routed on site:github.com) + structured fetch of issue/PR/release/blob URLs (auto). Reuse a local `gh` login only via OMS_GITHUB_USE_GH_CLI=1 (off by default)",
+		note: "Keyless GitHub repo & issue/PR search (auto-routed on site:github.com) + structured fetch of user/repo/tree/issue/PR/release/blob URLs (auto). Reuse a local `gh` login only via OMS_GITHUB_USE_GH_CLI=1 (off by default)",
 	},
 	{
 		id: "arxiv",
@@ -553,7 +553,11 @@ export function getProviderStatuses(config = loadConfig(), { getCooldown, now = 
 		} else if (p.defaultGroup === "fallback") {
 			status = "fallback (keyless)";
 		} else if (p.defaultGroup === "on-demand") {
-			status = hasKey ? "on-demand (keyed)" : "on-demand (keyless)";
+			status = hasKey
+				? "on-demand (keyed)"
+				: p.id === "github" && config.github?.useGhCli
+					? "on-demand (gh-cli)"
+					: "on-demand (keyless)";
 		} else if (p.defaultGroup === "fetch-only") {
 			status = hasKey ? "fetch (keyed)" : "fetch (keyless)";
 		} else if (p.defaultGroup === "opt-in-endpoint") {

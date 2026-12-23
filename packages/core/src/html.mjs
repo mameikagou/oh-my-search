@@ -894,9 +894,9 @@ export function htmlToMarkdown(html, url) {
 }
 
 const CHALLENGE_TITLE_RE =
-	/^\s*(?:(?:just a moment|attention required|access denied|verify you are human|checking your browser|one more step|ddos-guard)\b|安全验证|访问受限|人机验证|请稍候)/i;
+	/^\s*(?:(?:just a moment|attention required|access denied|verify you are human|checking your browser|one more step|ddos-guard)\b|security verification(?:\s*(?:$|[|\-—:·]))|安全验证|访问受限|人机验证|请稍候)/i;
 const CHALLENGE_BODY_RE =
-	/performing security verification|cloudflare ray id|verifying you are human|checking if the site connection is secure|checking your browser before accessing|enable javascript and cookies to continue|please enable javascript and cookies|cdn-cgi\/challenge-platform|_cf_chl_opt|cf-browser-verification|ddos protection by|ddos-guard|请完成安全验证|拖动滑块|向右滑动|环境异常|访问过于频繁|当前访问疑似黑客攻击/i;
+	/performing security verification|cloudflare ray id|verifying you are human|checking if the site connection is secure|checking your browser before accessing|enable javascript and cookies to continue|please enable javascript and cookies|cdn-cgi\/challenge-platform|_cf_chl_opt|cf-browser-verification|ddos protection by|ddos-guard|slide\s+to\s+complete\s+the\s+puzzle|slide\s+to\s+verify|slide\s+right\s+to\s+(?:complete|verify)|drag\s+the\s+slider|complete\s+the\s+security\s+(?:check|verification)|captcha\s+verification|请完成安全验证|拖动滑块|向右滑动|环境异常|访问过于频繁|当前访问疑似黑客攻击/i;
 
 /**
  * Bot-check / challenge page (Cloudflare, DDoS-Guard, slider captchas), judged only by challenge markers:
@@ -910,7 +910,7 @@ export function looksLikeChallengePage(title, content) {
 		.replace(/\s+/g, " ")
 		.trim();
 	if (CHALLENGE_TITLE_RE.test(String(title || "")) && visible.length < 1500) return true;
-	return visible.length < 2500 && CHALLENGE_BODY_RE.test(raw);
+	return visible.length < 2500 && (CHALLENGE_BODY_RE.test(raw) || CHALLENGE_BODY_RE.test(visible));
 }
 
 export function isBlockedOrThinContent(title, content) {

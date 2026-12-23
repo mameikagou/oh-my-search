@@ -18,6 +18,33 @@ function yahooSymbol(symbol) {
 	return normalizeTicker(symbol).replace(/^([A-Z0-9]+)\.([A-Z])$/, "$1-$2");
 }
 
+const CASHTAG_RE = /(?<![A-Za-z0-9$])\$([A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*)(?![A-Za-z0-9])/g;
+const EXCHANGE_TICKER_RE = /\b(?:NASDAQ|NYSE|AMEX|OTC|ARCA|BATS|TSX|LSE|HKEX|TSE|SSE|SZSE):\s*([A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)(?![A-Za-z0-9])/gi;
+const PAREN_TICKER_RE = /\(\s*([A-Z0-9]+(?:[.-][A-Z0-9]+)*)\s*\)/g;
+const BARE_TICKER_RE = /(?<![A-Za-z0-9$])([A-Z0-9]+(?:[.-][A-Z0-9]+)*)(?![A-Za-z0-9])/g;
+
+function extractTitleTickers(title) {
+	const found = [];
+	const push = (raw) => {
+		const norm = normalizeTicker(raw);
+		if (norm) found.push(norm);
+	};
+	for (const m of title.matchAll(CASHTAG_RE)) push(m[1]);
+	for (const m of title.matchAll(EXCHANGE_TICKER_RE)) push(m[1]);
+	for (const m of title.matchAll(PAREN_TICKER_RE)) push(m[1]);
+
+	const alphaWords = title.match(/[A-Za-z]{2,}/g) || [];
+	const isAllCaps = alphaWords.length >= 4 && alphaWords.every((w) => w === w.toUpperCase());
+	if (!isAllCaps) {
+		for (const m of title.matchAll(BARE_TICKER_RE)) {
+			// Single-character tickers (A, F, O, V, X...) require explicit syntax ($A, (A), NYSE:A).
+			if (m[1].length < 2) continue;
+			push(m[1]);
+		}
+	}
+	return found;
+}
+
 function wireRequests({ lang, source, ticker, key, minutes }) {
 	const symbols = String(ticker).toUpperCase().split(",").map((s) => s.trim()).filter(Boolean);
 	const tickers = [...new Set(symbols.map(normalizeTicker))];
@@ -180,8 +207,7 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 			let matched = normalizeTicker(row.ticker);
 			if (name === "yahoo" && tickers.length === 1) matched = tickers[0];
 			else if (tickers.length && !tickers.includes(matched)) {
-				const words = title.toUpperCase().match(/[A-Z0-9]+(?:[.-][A-Z0-9]+)*/g) || [];
-				const candidates = new Set([...words.map(normalizeTicker), ...(row.symbols || [])]);
+				const candidates = new Set([...extractTitleTickers(title), ...(row.symbols || []).map(normalizeTicker)]);
 				const matches = tickers.filter((s) => candidates.has(s) || candidates.has(yahooSymbol(s)));
 				if (!matches.length && name !== "yahoo") continue;
 				matched = matches.length === 1 ? matches[0] : undefined;

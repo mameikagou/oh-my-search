@@ -54,7 +54,7 @@
 - **零第三方依赖，零安装心智** — 纯 Node.js（`>= 20`）ESM，`git clone` 下来不跑 `npm install` 就能直接执行。
 - **CLI 与 MCP 彻底解耦** — 拆分为 [`@oh-my-search/core`](packages/core)、[`@oh-my-search/cli`](packages/cli)、[`@oh-my-search/mcp`](packages/mcp) 三个独立 workspace 包。CLI 不引入任何 MCP 代码，MCP 不掺杂任何终端外壳。
 - **多源并发共识 + 垂直站直连** — 通用搜索并行并发 `Exa`、`Keenable`、`Parallel`、`DDG` 做共识融合、时效分桶与低信噪比搬运站降权；命中 `site:` 自动直连 `GitHub`、`Hacker News`、`arXiv`、`Wikipedia`、`V2EX` 原生 API。
-- **专为 AI Agent 打磨的网页抓取** — 原生结构化读取 GitHub Issue/PR/Release/源码文件（支持 `#L10-L40` 行段与 `ETag 304` 零配额命中）及 X/Twitter 推文（`FxTwitter`）；通用网页自动走 `local → keenable → parallel → jina` 级联提取干净 Markdown；10 分钟整页缓存支持诚实 `--offset` 分页，并内置**零依赖本地 BM25 `--objective` 精准片段抽取**（中英文均支持）。
+- **专为 AI Agent 打磨的网页抓取** — 原生结构化读取 GitHub 仓库/目录树/Issue/PR/Release/源码文件（支持 `#L10-L40` 行段与 `ETag 304` 零配额命中）及 X/Twitter 推文（`FxTwitter`）；通用网页自动走 `local → keenable → parallel → jina` 级联提取干净 Markdown；10 分钟整页缓存支持诚实 `--offset` 分页，并内置**零依赖本地 BM25 `--objective` 精准片段抽取**（中英文均支持）。
 - **对终端与 Agent 参数天然宽容** — 查询里直接带 `--dangerously-skip-permissions`、报错码、`-site:csdn.net` 都不会把 CLI 参数解析搞炸。
 
 ---

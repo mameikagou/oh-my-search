@@ -2,6 +2,7 @@
  * Structured GitHub fetch route (used automatically by fetchPage for github.com URLs).
  *
  *   blob/raw      -> raw.githubusercontent.com (0 REST quota)
+ *   tree          -> contents API + raw README (1 REST call; bounded slash-branch retry)
  *   user/org      -> user profile + pushed repos + raw profile README (1–2 REST calls)
  *   repo root     -> repo metadata + raw README (1 REST call; /readme fallback = 2 max)
  *   issues/N      -> issue + latest comments page          (2 REST calls)
@@ -24,6 +25,8 @@ const API = "https://api.github.com";
 const COMMENTS_PER_PAGE = 30;
 const MAX_COMMENTS_SHOWN = 15;
 const MAX_COMMITS_SHOWN = 10;
+const MAX_TREE_ENTRIES = 200;
+const MAX_TREE_README_BYTES = 512 * 1024;
 const BODY_LIMIT = 4000;
 const COMMENT_LIMIT = 3000;
 const GH_CLI_CACHE_MS = 10 * 60 * 1000;
@@ -48,9 +51,9 @@ export class GithubQuotaError extends Error {
 // ---------------------------------------------------------------------------
 
 /**
- * @returns {null | { kind: "blob"|"issue"|"pull"|"releases"|"user"|"repo", owner: string, repo?: string,
- *   reposOnly?: boolean, number?: number, rawPath?: string, filePath?: string, ref?: string, tag?: string,
- *   latest?: boolean, fragment: string }}
+ * @returns {null | { kind: "blob"|"tree"|"issue"|"pull"|"releases"|"user"|"repo", owner: string, repo?: string,
+ *   reposOnly?: boolean, number?: number, rawPath?: string, filePath?: string, dirPath?: string, segments?: string[],
+ *   ref?: string, tag?: string, latest?: boolean, fragment: string }}
  */
 export function parseGithubUrl(rawUrl) {
 	let u;
@@ -101,6 +104,18 @@ export function parseGithubUrl(rawUrl) {
 		// would let `/nodejs/node/blob/main/..%2F..%2F..%2Fother%2Frepo%2F…` read another repository. Reject.
 		if (!rest.every(isSafePathSegment)) return null;
 		return { kind: "blob", owner, repo, rawPath: rest.join("/"), ref: rest[0], filePath: rest.slice(1).join("/"), fragment };
+	}
+	if (section === "tree" && rest.length >= 1) {
+		if (!rest.every(isSafePathSegment)) return null;
+		return {
+			kind: "tree",
+			owner,
+			repo,
+			ref: rest[0],
+			dirPath: rest.slice(1).join("/"),
+			segments: rest,
+			fragment,
+		};
 	}
 	if ((section === "issues" || section === "pull") && /^\d+$/.test(rest[0] || "")) {
 		return { kind: section === "pull" ? "pull" : "issue", owner, repo, number: Number(rest[0]), fragment };
@@ -400,6 +415,13 @@ function clip(text, limit, moreHint) {
 	return `${text.slice(0, limit).trimEnd()}\n\n… (${text.length - limit} more chars${moreHint ? `; ${moreHint}` : ""})`;
 }
 
+function formatBytes(bytes) {
+	if (!Number.isFinite(bytes) || bytes < 0) return "";
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
+}
+
 function roleTag(assoc) {
 	const a = String(assoc || "").toUpperCase();
 	return MAINTAINER_ROLES.has(a) ? ` [${a}]` : "";
@@ -509,6 +531,131 @@ async function fetchBlob(route, auth, signal) {
 		private: res.isPrivate,
 		upstreamTruncated: res.truncated,
 		apiCalls: 0,
+	};
+}
+
+async function fetchTree(route, ctx, auth) {
+	const ownerEnc = encodeURIComponent(route.owner);
+	const repoEnc = encodeURIComponent(route.repo);
+	const segments = route.segments?.length
+		? route.segments
+		: [route.ref, ...(route.dirPath ? route.dirPath.split("/") : [])].filter(Boolean);
+	const contentsPath = (ref, dirPath) => {
+		const encodedDir = dirPath ? `/${dirPath.split("/").map(encodeURIComponent).join("/")}` : "";
+		return `/repos/${ownerEnc}/${repoEnc}/contents${encodedDir}?ref=${encodeURIComponent(ref)}`;
+	};
+
+	let resolvedRef = route.ref;
+	let resolvedDir = route.dirPath || "";
+	let data;
+	let firstErr = null;
+	// REST /contents puts ref in the query string, so slash-containing branches (e.g. feat/foo/src)
+	// need a bounded split retry when the naive first-segment ref returns 404.
+	const maxSplit = Math.min(segments.length, 4);
+	for (let split = 1; split <= maxSplit; split++) {
+		const ref = segments.slice(0, split).join("/");
+		const dirPath = segments.slice(split).join("/");
+		if (split > 1 && !canAfford(ctx, 1)) throw firstErr;
+		try {
+			data = await ghApi(contentsPath(ref, dirPath), ctx);
+			resolvedRef = ref;
+			resolvedDir = dirPath;
+			break;
+		} catch (err) {
+			if (err?.status !== 404) throw err;
+			firstErr ||= err;
+			if (split >= maxSplit) throw firstErr;
+		}
+	}
+
+	const encodedTreePath = [...resolvedRef.split("/"), ...(resolvedDir ? resolvedDir.split("/") : [])]
+		.map(encodeURIComponent)
+		.join("/");
+	const htmlUrl = `https://github.com/${route.owner}/${route.repo}/tree/${encodedTreePath}`;
+	const label = resolvedDir
+		? `${route.owner}/${route.repo}/${resolvedDir} @ ${resolvedRef}`
+		: `${route.owner}/${route.repo} @ ${resolvedRef}`;
+
+	if (!Array.isArray(data)) {
+		if (data?.type === "file") {
+			const filePath = data.path || resolvedDir;
+			return fetchBlob(
+				{ ...route, kind: "blob", rawPath: `${resolvedRef}/${filePath}`, ref: resolvedRef, filePath },
+				auth,
+				ctx.signal,
+			);
+		}
+		const kind = data?.type || "entry";
+		const target = data?.target || data?.submodule_git_url || "";
+		const lines = [
+			`# ${label}`,
+			`**${kind}**${target ? ` → ${target}` : ""}`,
+			data?.html_url || htmlUrl,
+		];
+		return {
+			title: label,
+			finalUrl: data?.html_url || htmlUrl,
+			content: lines.join("\n"),
+			source: "github",
+			githubKind: "tree",
+			meta: { ref: resolvedRef, path: resolvedDir, entryType: kind },
+		};
+	}
+
+	const byName = (a, b) => String(a?.name || "").localeCompare(String(b?.name || ""));
+	const dirs = data.filter((e) => e?.type === "dir").sort(byName);
+	const files = data.filter((e) => e?.type !== "dir").sort(byName);
+	const ordered = [...dirs, ...files];
+	const shown = ordered.slice(0, MAX_TREE_ENTRIES);
+	const lines = shown.map((item) => {
+		const link = item.html_url ? ` — ${item.html_url}` : "";
+		if (item.type === "dir") return `- \`${item.name}/\`${link}`;
+		if (item.type === "file") {
+			const size = Number.isFinite(item.size) ? ` (${formatBytes(item.size)})` : "";
+			return `- \`${item.name}\`${size}${link}`;
+		}
+		return `- \`${item.name}\` [${item.type || "entry"}]${link}`;
+	});
+	if (ordered.length > MAX_TREE_ENTRIES) {
+		lines.push(`… (${ordered.length - MAX_TREE_ENTRIES} more entries omitted; see ${htmlUrl})`);
+	}
+
+	const readmes = files.filter(
+		(e) =>
+			e?.type === "file" &&
+			/^readme(?:\.(?:md|markdown|mdx|txt))?$/i.test(String(e.name || "")) &&
+			(!Number.isFinite(e.size) || e.size <= MAX_TREE_README_BYTES),
+	);
+	const readmeItem = readmes.find((e) => /^readme\.md$/i.test(e.name)) || readmes[0] || null;
+	const rawReadme = readmeItem?.path
+		? await fetchRawGithubFile(route.owner, route.repo, `${resolvedRef}/${readmeItem.path}`, auth, ctx.signal).catch(() => null)
+		: null;
+
+	const header = [
+		`# ${label}`,
+		`**Directory** · ${dirs.length} dirs · ${files.length} files`,
+		htmlUrl,
+	].join("\n");
+	const sections = [
+		header,
+		`## Entries\n${lines.length ? lines.join("\n") : "(empty directory)"}`,
+	];
+	if (rawReadme?.ok && rawReadme.body.trim()) {
+		sections.push(`## ${readmeItem.name}\n${bodyToMarkdown(rawReadme.body)}`);
+	}
+	return {
+		title: label,
+		finalUrl: htmlUrl,
+		content: sections.join("\n\n"),
+		source: "github",
+		githubKind: "tree",
+		meta: {
+			ref: resolvedRef,
+			path: resolvedDir,
+			dirs: dirs.length,
+			files: files.length,
+			totalEntries: ordered.length,
+		},
 	};
 }
 
@@ -903,7 +1050,7 @@ async function fetchReleasesAtom(route, signal) {
 export async function fetchGithub(url, opts = {}) {
 	const { config, signal } = opts;
 	const route = parseGithubUrl(url);
-	if (!route) throw new Error("not a supported GitHub user/repo/issue/PR/release/blob URL");
+	if (!route) throw new Error("not a supported GitHub user/repo/tree/issue/PR/release/blob URL");
 
 	const auth = await resolveGithubToken(config);
 	if (route.kind === "blob") return fetchBlob(route, auth, signal);
@@ -932,6 +1079,18 @@ export async function fetchGithub(url, opts = {}) {
 		if (!canAfford(ctx, 2)) throw quotaError(authKind);
 		const res = await fetchRepo(route, ctx, auth);
 		return finalize(res, ctx, auth, null, route);
+	}
+
+	if (route.kind === "tree") {
+		if (!canAfford(ctx, 1)) throw quotaError(authKind);
+		const visibility = auth.token ? resolveRepoPublic(route, ctx) : null;
+		try {
+			const res = await fetchTree(route, ctx, auth);
+			return await finalize(res, ctx, auth, visibility, route);
+		} catch (err) {
+			await settle(visibility);
+			throw err;
+		}
 	}
 
 	if (route.kind === "releases") {
