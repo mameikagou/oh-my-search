@@ -46,7 +46,7 @@ High-priority FinancialJuice headlines may reach the free RSS feed 1–2 minutes
 
 ## Principles
 
-- **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub profile/repo/issue/PR/release/file URLs (structured profile repos, README, state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
+- **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub profile/repo/tree/issue/PR/release/file URLs (structured profile repos, directory trees, README, state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
 - **Key cooldowns** last 6h for HTTP 402 and 24h for HTTP 401. A new key takes effect immediately. Keep Keenable, Parallel, Exa, AnySearch and Jina enabled so automatic routing can use their keyless endpoints during cooldown.
 - **Trust the pagination footer.** `[oh-my-search: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
 - **Breaking news** uses `--news` (`news: true` in tools). It bypasses the search cache and defaults to `--recency day --sort time`. Use `-r 1h`, `-r 6h` or `-r 12h` for reports with a precise publication time. `24h`/`1d`, `7d` and `30d` alias `day`, `week` and `month`. Daily and longer windows also accept date-only reports from the cutoff day. Use `--sort relevance` for consensus ranking.

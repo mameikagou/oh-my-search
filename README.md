@@ -54,7 +54,7 @@
 - **Zero dependencies, zero install friction** — pure Node.js (`>= 20`) ESM. Works straight from `git clone` with no `node_modules` required.
 - **Cleanly decoupled surfaces** — [`@oh-my-search/core`](packages/core), [`@oh-my-search/cli`](packages/cli), and [`@oh-my-search/mcp`](packages/mcp) are isolated workspace packages. CLI never imports MCP code; MCP never drags in CLI chrome.
 - **Multi-source consensus + vertical fast-paths** — races free general engines (`Exa`, `Keenable`, `Parallel`, `DDG`) with quorum merging, recency bucketing, and low-SNR host demotion; auto-routes `site:` queries directly to native APIs (`GitHub`, `Hacker News`, `arXiv`, `Wikipedia`, `V2EX`).
-- **Agent-grade page fetching** — structured native reads for GitHub Issues/PRs/Releases/Blobs (with `#L10-L40` line slices & `ETag 304` zero-quota caching) and X/Twitter posts (`FxTwitter`), clean Markdown cascade (`local → keenable → parallel → jina`), honest `--offset` pagination from a 10-minute full-doc cache, and **local zero-dependency BM25 `--objective` extraction** on any page.
+- **Agent-grade page fetching** — structured native reads for GitHub Repos/Trees/Issues/PRs/Releases/Blobs (with `#L10-L40` line slices & `ETag 304` zero-quota caching) and X/Twitter posts (`FxTwitter`), clean Markdown cascade (`local → keenable → parallel → jina`), honest `--offset` pagination from a 10-minute full-doc cache, and **local zero-dependency BM25 `--objective` extraction** on any page.
 - **Shell-safe for coding agents** — searches with raw CLI flags (`--dangerously-skip-permissions`), error codes, and `-site:csdn.net` work unquoted without breaking option parsing.
 
 ---

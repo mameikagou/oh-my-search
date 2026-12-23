@@ -337,8 +337,13 @@ test("keenable upstream truncation is reported and lazily expanded when paging p
 });
 
 test("objective: remote excerpt is returned but never cached as the full document", async () => {
+	let localCalls = 0;
 	const mock = installFetch([
-		[/^https:\/\/terms\.test\//, () => new Response(longArticleHtml(), { headers: { "content-type": "text/html" } })],
+		[/^https:\/\/terms\.test\//, () => {
+			localCalls++;
+			if (localCalls === 1) return new Response("Forbidden", { status: 403 });
+			return new Response(longArticleHtml(), { headers: { "content-type": "text/html" } });
+		}],
 		[/api\.keenable\.ai\/v1\/fetch/, () => jsonResponse({ results: [{ url: "https://terms.test/tos", title: "ToS", content: "Refunds: 30 days." }] })],
 	]);
 	const store = freshStore();
