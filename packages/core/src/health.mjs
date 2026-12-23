@@ -77,10 +77,18 @@ export function classifyProviderFailure(err) {
 	return classifyProviderFailureDetail(err)?.reason || "";
 }
 
-export function recordProviderSuccess(name, now = Date.now()) {
+function quotaProtectsEntry(prev, now, keyId) {
+	if (prev?.kind !== "quota" || typeof prev.until !== "number" || prev.until <= now) return false;
+	// Rotating to a different real key supersedes the old key's quota cooldown; anonymous fallback
+	// (!keyId || keyId === "anon") preserves the active key's quota cooldown until cleared or rotated.
+	if (keyId && keyId !== "anon" && prev.keyId && prev.keyId !== keyId) return false;
+	return true;
+}
+
+export function recordProviderSuccess(name, now = Date.now(), keyId) {
 	updateJsonFile(stateFile(), (state) => {
 		const prev = state[name];
-		if (!prev || (prev.kind === "quota" && typeof prev.until === "number" && prev.until > now)) return null;
+		if (!prev || quotaProtectsEntry(prev, now, keyId)) return null;
 		delete state[name];
 		return state;
 	});
@@ -121,7 +129,7 @@ export function recordProviderFailure(name, err, now = Date.now(), keyId) {
 			state[name] = next;
 			return state;
 		}
-		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now) {
+		if (quotaProtectsEntry(prev0, now, keyId)) {
 			return null;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;
@@ -149,7 +157,7 @@ export function recordProviderCut(name, now = Date.now(), keyId) {
 	let tripped = false;
 	updateJsonFile(stateFile(), (state) => {
 		const prev0 = state[name] || {};
-		if (prev0.kind === "quota" && typeof prev0.until === "number" && prev0.until > now) {
+		if (quotaProtectsEntry(prev0, now, keyId)) {
 			return null;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;

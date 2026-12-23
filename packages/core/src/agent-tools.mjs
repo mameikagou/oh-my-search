@@ -3,7 +3,7 @@
 // No protocol code here — frontends only adapt the { text, details } result to their transport.
 
 import { formatPageFooter } from "./content.mjs";
-import { normalizeRecency, RECENCY_ALIASES, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
+import { normalizeRecency, RECENCY_ALIASES, RECENCY_VALUES, redactUrlCredentials, SORT_VALUES } from "./http.mjs";
 import { fetchPage, search } from "./index.mjs";
 
 const MAX_QUERIES = 4;
@@ -249,7 +249,7 @@ export function formatSearchResultForTool(res) {
 
 /** Header + body + footer of one fetched page, as shown to an agent. */
 export function formatFetchedPageForTool(r) {
-	const head = [`# ${r.title}`, `URL: ${r.finalUrl}`, `Source: ${r.source}${r.cached ? " (cached)" : ""}`];
+	const head = [`# ${r.title}`, `URL: ${redactUrlCredentials(r.finalUrl)}`, `Source: ${r.source}${r.cached ? " (cached)" : ""}`];
 	if (r.publishedAt) head.push(`Published: ${r.publishedAt}`);
 	else if (r.updatedAt) head.push(`Updated: ${r.updatedAt}`);
 	for (const w of r.warnings || []) head.push(`Warning: ${w}`);
@@ -276,7 +276,7 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 	const provider = typeof params.provider === "string" && params.provider.trim() ? params.provider.trim() : "auto";
 	const filters = uniqueStrings(params.domainFilter);
 	const domains = filters.filter((d) => !d.startsWith("-"));
-	const excludeDomains = filters.filter((d) => d.startsWith("-")).map((d) => d.replace(/^-+/, ""));
+	const excludeDomains = filters.filter((d) => d.startsWith("-")).map((d) => d.replace(/^-+/, "")).filter(Boolean);
 	let recency;
 	try {
 		recency = normalizeRecency(params.recencyFilter);
@@ -325,8 +325,11 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 			INCLUDE_CONTENT_URLS,
 		);
 		const pages = await Promise.allSettled(
-			topUrls.map((u) => doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, signal, ...privateNetworkOpt(allowPrivateNetwork) })),
+			topUrls.map((u) =>
+				doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, noCache: params.noCache === true, signal, ...privateNetworkOpt(allowPrivateNetwork) }),
+			),
 		);
+		signal?.throwIfAborted();
 		pages.forEach((p, idx) => {
 			if (p.status !== "fulfilled") return;
 			const v = p.value;
@@ -374,11 +377,12 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 	const errors = [];
 	const pages = [];
 	settled.forEach((s, idx) => {
+		const safeUrl = redactUrlCredentials(urls[idx]);
 		if (s.status === "fulfilled") {
 			const r = s.value;
 			pages.push({
-				url: urls[idx],
-				finalUrl: r.finalUrl,
+				url: safeUrl,
+				finalUrl: r.finalUrl ? redactUrlCredentials(r.finalUrl) : r.finalUrl,
 				source: r.source,
 				totalChars: r.totalChars,
 				offset: r.offset,
@@ -392,18 +396,19 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 			});
 			blocks.push(formatFetchedPageForTool(r));
 		} else {
-			const msg = s.reason instanceof Error ? s.reason.message : String(s.reason);
-			errors.push(`${urls[idx]}: ${msg}`);
-			pages.push({ url: urls[idx], error: msg });
-			blocks.push(`# Fetch failed\nURL: ${urls[idx]}\nError: ${msg}`);
+			const msg = redactUrlCredentials(s.reason instanceof Error ? s.reason.message : String(s.reason));
+			errors.push(`${safeUrl}: ${msg}`);
+			pages.push({ url: safeUrl, error: msg });
+			blocks.push(`# Fetch failed\nURL: ${safeUrl}\nError: ${msg}`);
 		}
 	});
 	if (errors.length === urls.length) throw new ToolInputError(`fetch_content failed: ${errors.join(" | ")}`);
 
 	const text = blocks.join("\n\n---\n\n");
 	if (!skipped.length) return { text, details: { pages } };
-	const note = `Note: fetched ${urls.length} of ${requested.length} URLs (max ${MAX_URLS} per call); skipped: ${skipped.join(", ")}`;
-	return { text: `${note}\n\n${text}`, details: { pages, skipped } };
+	const safeSkipped = skipped.map((u) => redactUrlCredentials(u));
+	const note = `Note: fetched ${urls.length} of ${requested.length} URLs (max ${MAX_URLS} per call); skipped: ${safeSkipped.join(", ")}`;
+	return { text: `${note}\n\n${text}`, details: { pages, skipped: safeSkipped } };
 }
 
 export const AGENT_TOOLS = [

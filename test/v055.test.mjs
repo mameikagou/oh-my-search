@@ -128,7 +128,7 @@ test("local 404 is not confirmed as not-found when remote reader hits target 401
 });
 
 test("userAgentFor uses compliant BOT_USER_AGENT for all 12 Wikimedia domains and wikipedia search", async (t) => {
-	assert.match(BOT_USER_AGENT, /^oh-my-search\/0\.5\.5 \(https:\/\/github\.com\/mameikagou\/oh-my-search\)$/);
+	assert.match(BOT_USER_AGENT, /^oh-my-search\/\d+\.\d+\.\d+ \(https:\/\/github\.com\/mameikagou\/oh-my-search\)$/);
 	for (const url of [
 		"https://en.wikipedia.org/wiki/Python",
 		"https://zh.m.wikipedia.org/wiki/Python",

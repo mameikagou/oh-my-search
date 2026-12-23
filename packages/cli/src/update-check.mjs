@@ -168,7 +168,7 @@ export async function runUpdateCheck({ fetchImpl = globalThis.fetch, now = Date.
 		});
 		if (!res.ok) throw new Error(`HTTP ${res.status}`);
 		const version = String((await res.json())?.version || "").trim();
-		if (!/^\d+\.\d+\.\d+/.test(version)) throw new Error("no version");
+		if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("no version");
 		writeUpdateState({ checkedAt: now(), ok: true, latestVersion: version });
 		return version;
 	} catch (err) {

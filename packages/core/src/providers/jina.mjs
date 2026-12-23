@@ -53,6 +53,7 @@ export async function fetchJina(url, opts = {}) {
 		method: "GET",
 		headers,
 		timeoutMs: 18000,
+		redirect: "error",
 		signal,
 	});
 	if (response.status === 429) {
@@ -61,13 +62,16 @@ export async function fetchJina(url, opts = {}) {
 	if (!response.ok) {
 		const err = new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
 		err.status = response.status;
-		// Only mark target not-found when Jina explicitly reports the target URL's 404/410,
-		// not a generic upstream gateway 404 from Jina itself.
-		if (
-			[404, 410, 422].includes(response.status) &&
-			/target url returned error (?:404|410)\b/i.test(body)
-		) {
-			err.notFound = true;
+		// Only mark target errors when Jina explicitly reports the target URL's status,
+		// so target-site 401/402/5xx never trip Jina's own circuit breaker and gateway 404s never short-circuit.
+		const targetMatch = body.match(/target url returned error (\d{3})\b/i);
+		if (targetMatch) {
+			const targetStatus = Number(targetMatch[1]);
+			err.status = targetStatus;
+			err.targetError = true;
+			if ([404, 410, 422].includes(response.status) && (targetStatus === 404 || targetStatus === 410)) {
+				err.notFound = true;
+			}
 		}
 		throw err;
 	}

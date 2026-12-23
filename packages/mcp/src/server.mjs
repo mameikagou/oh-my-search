@@ -106,15 +106,15 @@ export function createMcpServer(options = {}) {
 		const controller = new AbortController();
 		inflight.set(key, controller);
 		const progressToken = params?._meta?.progressToken;
+		const hasProgressToken = typeof progressToken === "string" || typeof progressToken === "number";
 		let progress = 0;
-		const onProgress =
-			progressToken !== undefined
-				? (message) => {
-						if (controller.signal.aborted) return; // no progress after notifications/cancelled
-						progress += 1;
-						send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress, message } });
-					}
-				: undefined;
+		const onProgress = hasProgressToken
+			? (message) => {
+					if (controller.signal.aborted) return; // no progress after notifications/cancelled
+					progress += 1;
+					send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress, message } });
+				}
+			: undefined;
 		try {
 			const { text } = await tool.run(args, { signal: controller.signal, onProgress, allowPrivateNetwork });
 			if (controller.signal.aborted) return null;
@@ -272,24 +272,63 @@ export function serveStdio(options = {}) {
 		server.abortAll();
 	});
 
+	const maxLineBytes = Number.isFinite(options.maxLineBytes) && options.maxLineBytes > 0 ? options.maxLineBytes : 4 * 1024 * 1024;
 	let buffer = "";
+	let overflowing = false;
 	input.setEncoding?.("utf8");
+	const emitLineTooLarge = () => {
+		log(`[${SERVER_NAME}-mcp] rejected oversized input line (> ${maxLineBytes} bytes)`);
+		send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request line exceeds maximum size" } });
+	};
 	input.on("data", (chunk) => {
-		buffer += chunk;
-		let nl = buffer.indexOf("\n");
-		while (nl !== -1) {
-			const line = buffer.slice(0, nl);
-			buffer = buffer.slice(nl + 1);
-			server.handleLine(line);
-			nl = buffer.indexOf("\n");
+		let text = String(chunk);
+		while (text.length) {
+			const nl = text.indexOf("\n");
+			if (overflowing) {
+				if (nl === -1) return;
+				overflowing = false;
+				text = text.slice(nl + 1);
+				continue;
+			}
+			if (nl !== -1) {
+				const part = text.slice(0, nl);
+				text = text.slice(nl + 1);
+				if (Buffer.byteLength(buffer) + Buffer.byteLength(part) > maxLineBytes) {
+					buffer = "";
+					emitLineTooLarge();
+					continue;
+				}
+				const line = buffer + part;
+				buffer = "";
+				server.handleLine(line);
+			} else {
+				if (Buffer.byteLength(buffer) + Buffer.byteLength(text) > maxLineBytes) {
+					buffer = "";
+					overflowing = true;
+					emitLineTooLarge();
+					return;
+				}
+				buffer += text;
+				return;
+			}
 		}
 	});
 	const done = new Promise((resolve) => {
-		input.on("end", async () => {
-			if (buffer.trim()) server.handleLine(buffer);
+		let settled = false;
+		const finish = async (processTail) => {
+			if (settled) return;
+			settled = true;
+			if (processTail && !overflowing && buffer.trim()) server.handleLine(buffer);
 			buffer = "";
 			await server.idle();
 			resolve();
+		};
+		input.on("end", () => finish(true));
+		input.on?.("error", (err) => {
+			closed = true;
+			log(`[${SERVER_NAME}-mcp] stdin error: ${err?.message || err}`);
+			server.abortAll();
+			finish(false);
 		});
 	});
 	return { server, done };

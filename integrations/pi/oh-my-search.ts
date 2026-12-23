@@ -80,10 +80,12 @@ function registerFromCore(pi: ExtensionAPI, core: CoreModule) {
 			promptGuidelines: tool.promptGuidelines,
 			parameters: tool.inputSchema as any,
 			async execute(_id, params: any, signal, onUpdate) {
+				// Pi runs in the local user CLI trust boundary (inherits fetchPage's default allowPrivateNetwork: true).
 				const { text, details } = await run(params || {}, {
 					signal,
 					onProgress: (message) => onUpdate?.({ content: [{ type: "text", text: message }] } as any),
 				});
+				signal?.throwIfAborted();
 				return { content: [{ type: "text", text }], details };
 			},
 		});

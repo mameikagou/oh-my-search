@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	ALL_PROVIDER_IDS,
 	getDefaultSearchProviders,
@@ -13,7 +14,7 @@ import {
 import { canonicalCacheUrl, getPageStore, getSearchStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
-import { assertHttpUrl, assertPublicUrl, fetchTextGuarded, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, userAgentFor } from "./http.mjs";
+import { assertHttpUrl, assertPublicUrl, fetchTextGuarded, isHourly, isHttpUrl, isPrivateHostname, normalizeRecency, redactUrlCredentials, SORT_VALUES, userAgentFor } from "./http.mjs";
 import {
 	classifyProviderFailureDetail,
 	clearProviderHealth,
@@ -159,6 +160,15 @@ const MIN_FALLBACK_BUDGET_MS = 4500;
 /** Everything that changes which sources run or how hits are cut; cooldowns are left out (they heal within minutes). */
 function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, sort, num, maxSnippet, config }) {
 	const keyIds = PROVIDER_CATALOG.filter((p) => p.supportsSearch).map((p) => `${p.id}:${providerKeyId(p.id, config)}`);
+	const searx = config.searxng || {};
+	const searxEndpoint = redactUrlCredentials(searx.endpoint || "");
+	const searxAuth =
+		searx.endpoint || searx.token || searx.basicUsername || searx.basicPassword
+			? createHash("sha256")
+					.update(JSON.stringify([searx.endpoint || "", searx.token || "", searx.basicUsername || "", searx.basicPassword || ""]))
+					.digest("hex")
+					.slice(0, 12)
+			: "";
 	return JSON.stringify([
 		rawProvider,
 		String(rawQuery).replace(/\s+/g, " ").trim(),
@@ -171,7 +181,11 @@ function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recenc
 		[...(config.disabledProviders || [])].sort(),
 		config.fallbackProviders ? [...config.fallbackProviders].sort() : null,
 		keyIds,
-		config.searxng?.endpoint || "",
+		searxEndpoint,
+		searxAuth,
+		[...(config.rank?.demoteHosts || [])].sort(),
+		[...(config.rank?.preferHosts || [])].sort(),
+		Boolean(config.github?.useGhCli),
 	]);
 }
 
@@ -362,7 +376,7 @@ export async function search(query, options = {}) {
 					rawQuery: parsedQuery.rawQuery,
 					signal: poolSignal ? AbortSignal.any([signal, poolSignal]) : signal,
 				});
-				recordProviderSuccess(name);
+				recordProviderSuccess(name, Date.now(), providerKeyId(name, config));
 				usage.push({ provider: name, keyId: providerKeyId(name, config), usd: res?.costUsd });
 				return res;
 			} catch (err) {
@@ -914,17 +928,29 @@ export async function fetchPage(url, options = {}) {
 
 	// Specialized routes (GitHub API / FxTwitter): when they fail and a generic reader answers instead, that answer
 	// is a degraded page shell — keep it briefly in memory only, never on disk, so one network blip can't stick.
+	const isPrivateUrl = (rawUrl) => {
+		try {
+			return isPrivateHostname(new URL(String(rawUrl || "")).hostname);
+		} catch {
+			return false;
+		}
+	};
+	const isPrivateDoc = (doc) => Boolean(doc?.private) || isPrivateUrl(href) || isPrivateUrl(doc?.finalUrl);
 	const primaryStep = mode === "auto" && (chain[0] === "github" || chain[0] === "fxtwitter") ? chain[0] : null;
 	const remember = (doc) => {
 		if (doc.extraction !== "full") return;
 		if (primaryStep && doc.source !== primaryStep) {
 			store.set(cacheKey, doc, { disk: false, ttlMs: DEGRADED_TTL_MS });
 		} else {
-			store.set(cacheKey, doc, { disk: !doc.private });
+			store.set(cacheKey, doc, { disk: !isPrivateDoc(doc) });
 		}
 	};
 
 	let cachedEntry = bypassRead ? null : store.get(cacheKey);
+	if (cachedEntry && !allowPrivateNetwork) {
+		const cachedFinal = cachedEntry.value?.finalUrl;
+		if (cachedFinal && cachedFinal !== href) await assertPublicUrl(cachedFinal);
+	}
 	const fetchCapFor = (need) => Math.min(FETCH_CAP_MAX, Math.max(FETCH_CAP, need));
 
 	// Lazy expansion: the reader paged past what we hold, but upstream (keenable) has more.
@@ -952,7 +978,7 @@ export async function fetchPage(url, options = {}) {
 			const exhausted = { ...cachedEntry.value, expansionExhausted: true };
 			// Same storage policy as the entry it replaces: a degraded memory-only fallback must not get promoted to disk.
 			const left = (cachedEntry.ttlMs ?? store.ttlMs) - (Date.now() - cachedEntry.storedAt);
-			if (left > 1000) store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !exhausted.private, ttlMs: left });
+			if (left > 1000) store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !isPrivateDoc(exhausted), ttlMs: left });
 			cachedEntry = { ...cachedEntry, value: exhausted };
 		} catch (err) {
 			if (signal?.aborted) throw err;
@@ -1013,7 +1039,7 @@ export async function fetchPage(url, options = {}) {
 					hedgeDelayMs,
 					signal,
 				);
-				if (chain[index] !== "local") recordProviderSuccess(chain[index]);
+				if (chain[index] !== "local") recordProviderSuccess(chain[index], Date.now(), providerKeyId(chain[index], config));
 				const doc = toDocument(value);
 				remember(doc);
 				if (index === 1) errors.push(`${chain[0]}: no answer within ${hedgeDelayMs}ms, ${chain[1]} answered first`);
@@ -1038,7 +1064,7 @@ export async function fetchPage(url, options = {}) {
 			signal?.throwIfAborted();
 			try {
 				const res = await runFetchStep(step, href, stepArgs(step, signal));
-				if (step !== "local") recordProviderSuccess(step);
+				if (step !== "local") recordProviderSuccess(step, Date.now(), providerKeyId(step, config));
 				const doc = toDocument(res);
 				remember(doc);
 				return { doc, cached: false, errors, stepWarnings };
