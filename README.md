@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.2-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.3-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 providers">
@@ -111,7 +111,7 @@ oms update --check
 | `oms wire` | Up to 30 financial headlines from the last 60 minutes, with UTC timestamps and `[!]` for high priority. | 30 seconds per feed request |
 | `oms fetch` | Page text and a `--offset` value for the next page when available. | 10 minutes per document |
 
-For breaking news, use `--news` with `-r 1h`, `-r 6h` or `-r 12h` to require an exact publication time. `-r 24h` is an alias for `-r day`. Daily and longer windows also accept date-only reports from the cutoff day. Unsupported windows such as `-r 3h` exit with code 2. To search for that literal text, use `oms search -- -r 3h`.
+For breaking news, use `--news` with `-r 1h`, `-r 6h` or `-r 12h` to require an exact publication time. `-r 24h` and `-r 1d` alias `day`; `7d` and `30d` alias `week` and `month`. Daily and longer windows also accept date-only reports from the cutoff day. Unsupported windows such as `-r 3h` and misnamed flags such as `--limit 8` exit with code 2. To search for that literal text, use `oms search -- -r 3h`.
 
 `oms fetch` resolves Google News article links and reuses the publisher URL for pagination. If the link cannot be resolved, the command returns an error. Use `--raw` to read the original response.
 

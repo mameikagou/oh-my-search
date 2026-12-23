@@ -59,7 +59,17 @@ export async function fetchJina(url, opts = {}) {
 		throw new Error("HTTP 429 rate limited (set JINA_API_KEY from https://jina.ai/reader/ for higher limits)");
 	}
 	if (!response.ok) {
-		throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+		const err = new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+		err.status = response.status;
+		// Only mark target not-found when Jina explicitly reports the target URL's 404/410,
+		// not a generic upstream gateway 404 from Jina itself.
+		if (
+			[404, 410, 422].includes(response.status) &&
+			/target url returned error (?:404|410)\b/i.test(body)
+		) {
+			err.notFound = true;
+		}
+		throw err;
 	}
 	return parseJinaReaderBody(body, href);
 }

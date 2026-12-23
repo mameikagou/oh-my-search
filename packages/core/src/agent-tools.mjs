@@ -3,7 +3,7 @@
 // No protocol code here — frontends only adapt the { text, details } result to their transport.
 
 import { formatPageFooter } from "./content.mjs";
-import { normalizeRecency, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
+import { normalizeRecency, RECENCY_ALIASES, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
 import { fetchPage, search } from "./index.mjs";
 
 const MAX_QUERIES = 4;
@@ -68,8 +68,8 @@ export const WEB_SEARCH_TOOL = {
 			},
 			recencyFilter: {
 				type: "string",
-				enum: [...RECENCY_VALUES, "24h"],
-				description: "News within 1h, 6h or 12h requires an exact publication time. 24h is an alias for day.",
+				enum: [...RECENCY_VALUES, ...Object.keys(RECENCY_ALIASES)],
+				description: "News within 1h, 6h or 12h requires an exact publication time. 24h/1d, 7d and 30d alias day, week and month.",
 			},
 			sort: {
 				type: "string",

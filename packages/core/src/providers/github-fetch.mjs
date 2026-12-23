@@ -330,7 +330,11 @@ async function ghApi(apiPath, ctx) {
 		err.status = 404;
 		throw err;
 	}
-	if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}: ${body.slice(0, 160)}`);
+	if (!response.ok) {
+		const err = new Error(`GitHub API HTTP ${response.status}: ${body.slice(0, 160)}`);
+		err.status = response.status;
+		throw err;
+	}
 	const data = JSON.parse(body);
 	const etag = response.headers.get("etag");
 	if (etag) {
@@ -490,7 +494,12 @@ async function fetchRawGithubFile(owner, repo, rawPath, auth, signal) {
 
 async function fetchBlob(route, auth, signal) {
 	const res = await fetchRawGithubFile(route.owner, route.repo, route.rawPath, auth, signal);
-	if (!res.ok) throw new Error(`raw.githubusercontent HTTP ${res.status}`);
+	if (!res.ok) {
+		const hint = res.status === 404 && !auth.token ? " (private repo? set GITHUB_TOKEN)" : "";
+		const err = new Error(`raw.githubusercontent HTTP ${res.status}${hint}`);
+		err.status = res.status;
+		throw err;
+	}
 	return {
 		title: `${route.owner}/${route.repo}: ${route.filePath || route.rawPath} @ ${route.ref || "?"}`,
 		finalUrl: `https://github.com/${route.owner}/${route.repo}/blob/${res.encodedPath}`,
@@ -859,7 +868,11 @@ async function fetchReleasesAtom(route, signal) {
 		signal,
 		redirect: "follow",
 	});
-	if (!response.ok) throw new Error(`releases.atom HTTP ${response.status}`);
+	if (!response.ok) {
+		const err = new Error(`releases.atom HTTP ${response.status}`);
+		err.status = response.status;
+		throw err;
+	}
 	let entries = parseReleasesAtom(body);
 	if (route.tag) entries = entries.filter((e) => e.link.endsWith(`/tag/${route.tag}`) || e.link.endsWith(`/tag/${encodeURIComponent(route.tag)}`));
 	if (route.latest) entries = entries.slice(0, 1);

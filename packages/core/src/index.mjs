@@ -597,9 +597,13 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, all
 		allowPrivateNetwork,
 	);
 	if (!response.ok) {
+		const htmlTitle = body.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || "";
 		const challenged = response.headers.get("cf-mitigated") === "challenge" ||
-			([403, 429, 503].includes(response.status) && looksLikeChallengePage("", body));
-		throw new Error(challenged ? `HTTP ${response.status} (bot-check challenge)` : `HTTP ${response.status}`);
+			([403, 404, 410, 429, 503].includes(response.status) && looksLikeChallengePage(htmlTitle, body));
+		const err = new Error(challenged ? `HTTP ${response.status} (bot-check challenge)` : `HTTP ${response.status}`);
+		err.status = response.status;
+		if (challenged) err.challenged = true;
+		throw err;
 	}
 
 	const finalUrl = guardedUrl || response.url || href;
@@ -770,12 +774,21 @@ export function runHedged(first, second, delayMs, outerSignal) {
 /** Readers that render someone else's copy of the page: they can hand back a bot-check page as if it were content. */
 const REMOTE_READER_STEPS = new Set(["keenable", "parallel", "anysearch", "jina", "tavily", "deepseek"]);
 
+/** Errors where a remote reader failed to reach the target (provider outage or anti-bot block), not a clean miss. */
+function isBlockedOrProviderFailure(err) {
+	if (classifyProviderFailureDetail(err)) return true;
+	if (err?.challenged || err?.status === 403 || err?.status === 429) return true;
+	return /\b(?:403|429)\b|bot-check|challenge|blocked|captcha|cloudflare|rate limit/i.test(String(err?.message || ""));
+}
+
 async function runFetchStep(step, href, args) {
 	const res = await dispatchFetchStep(step, href, args);
 	// A remote reader that got a Cloudflare / slider challenge: treat as a failure (next reader, nothing cached).
 	// Judged by challenge markers only, never by length, so short legitimate pages (posts, notes) pass.
 	if (REMOTE_READER_STEPS.has(step) && looksLikeChallengePage(res?.title, res?.content)) {
-		throw new Error("returned a bot-check / challenge page instead of the content");
+		const err = new Error("returned a bot-check / challenge page instead of the content");
+		err.challenged = true;
+		throw err;
 	}
 	if (REMOTE_READER_STEPS.has(step)) recordUsage([{ provider: step, keyId: providerKeyId(step, args.config) }]);
 	return res;
@@ -988,6 +1001,8 @@ export async function fetchPage(url, options = {}) {
 			allowPrivateNetwork,
 		});
 		let start = 0;
+		let stoppedNotFound = false;
+		let localNotFound = false;
 		// X posts: fxtwitter is richest but occasionally hangs. Hedge: if it has not answered after HEDGE_DELAY_MS,
 		// start the next reader in parallel and take whichever succeeds first.
 		if (mode === "auto" && chain[0] === "fxtwitter" && chain.length > 1) {
@@ -1012,7 +1027,12 @@ export async function fetchPage(url, options = {}) {
 					noteStepFailure(chain[i], e);
 					errors.push(`${chain[i]}: ${e?.message || e}`);
 				});
-				start = failures.length; // 1: fxtwitter failed fast → continue with chain[1]; 2: both failed
+				if (failures[1]?.notFound) {
+					stoppedNotFound = true;
+					start = chain.length;
+				} else {
+					start = failures.length; // 1: fxtwitter failed fast → continue with chain[1]; 2: both failed
+				}
 			}
 		}
 		for (const step of chain.slice(start)) {
@@ -1028,9 +1048,27 @@ export async function fetchPage(url, options = {}) {
 				if (err?.code === "OMS_PRIVATE_NETWORK") throw err;
 				noteStepFailure(step, err);
 				errors.push(`${step}: ${err?.message || err}`);
+				// Stop cascading once a missing page is confirmed (authoritative GitHub 404/410, local 410,
+				// any remote reader's explicit not-found, or a clean local 404 confirmed by one reachable remote reader).
+				if (step === "github" && (err?.status === 404 || err?.status === 410)) {
+					stoppedNotFound = true;
+					break;
+				}
+				if (step === "local" && !err?.challenged) {
+					if (err?.status === 410) {
+						stoppedNotFound = true;
+						break;
+					}
+					if (err?.status === 404) localNotFound = true;
+				}
+				if (REMOTE_READER_STEPS.has(step) && (err?.notFound || (localNotFound && !isBlockedOrProviderFailure(err)))) {
+					stoppedNotFound = true;
+					break;
+				}
 			}
 		}
-		throw new Error(redactUrlCredentials(`All fetch providers failed: ${errors.join(" | ")}`));
+		const prefix = stoppedNotFound ? "Fetch stopped (not found)" : "All fetch providers failed";
+		throw new Error(redactUrlCredentials(`${prefix}: ${errors.join(" | ")}`));
 	};
 	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
 	const { doc, cached, cacheAgeMs, errors, stepWarnings } = signal ? await run() : await store.coalesce(flightKey, run);
@@ -1153,7 +1191,7 @@ export {
 	readEnv,
 } from "./config.mjs";
 export { formatPageFooter, sliceContent } from "./content.mjs";
-export { clampText, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
+export { clampText, normalizeRecency, RECENCY_ALIASES, RECENCY_VALUES, SORT_VALUES } from "./http.mjs";
 export { extractByObjective } from "./objective.mjs";
 export { readJsonFile, updateJsonFile, writeJsonFileAtomic } from "./state-file.mjs";
 export { getQuotaReport } from "./usage.mjs";

@@ -86,7 +86,7 @@ function printSearchHelp() {
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
   --news                   Search recent news without caching (default day, --sort time)
   -r, --recency <window>   ${core.RECENCY_VALUES.join(" | ")}
-                           24h means day. Hourly news requires an exact publication time.
+                           24h/1d, 7d and 30d alias day, week and month. Hourly news requires an exact publication time.
   --sort <order>           ${core.SORT_VALUES.join(" | ")} (time prioritizes query matches, then newest first)
   --max-snippet <chars>    Snippet length (default 600)
   --no-cache               Search again now instead of reusing the same query's results from the last 5 min
@@ -95,7 +95,7 @@ function printSearchHelp() {
                            (see \`${NAME} providers\`; paid ones such as deepseek only when named or authorized)
 
 Unknown -x/--xxx words are searched literally (e.g. --dangerously-skip-permissions); words after -- always are.
-\`mkdir -p\` and \`grep -r foo\` stay query text. Unsupported windows like \`-r 3h\` give a usage error.
+\`mkdir -p\` and \`grep -r foo\` stay query text. Unsupported windows like \`-r 3h\` and misnamed flags like \`--limit 8\` give a usage error.
 Set OMS_DEBUG=1 to print per-source timings to stderr.
 
 Examples:
@@ -320,9 +320,13 @@ async function cmdSearch(argv) {
 	const query = pos.join(" ").trim();
 	const num = flags["-n"] ?? flags["--num"];
 	const maxSnippet = Math.max(100, Math.min(2000, Number(flags["--max-snippet"] ?? 600) || 600));
-	const recency = flags["--recency"]?.toLowerCase();
-	if (recency && recency !== "24h" && !core.RECENCY_VALUES.includes(recency)) {
-		usageError(`Invalid --recency "${recency}" (use ${core.RECENCY_VALUES.join(", ")})`);
+	let recency;
+	if (flags["--recency"] !== undefined) {
+		try {
+			recency = core.normalizeRecency(flags["--recency"]);
+		} catch {
+			usageError(`Invalid --recency "${flags["--recency"].toLowerCase()}" (use ${core.RECENCY_VALUES.join(", ")})`);
+		}
 	}
 	const sort = flags["--sort"]?.toLowerCase();
 	if (sort && !core.SORT_VALUES.includes(sort)) usageError(`Invalid --sort "${sort}" (use ${core.SORT_VALUES.join(", ")})`);

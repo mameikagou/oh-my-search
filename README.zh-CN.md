@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.2-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.3-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 个数据源">
@@ -111,7 +111,7 @@ oms update --check
 | `oms wire` | 默认显示最近 60 分钟的 30 条财经快讯，时间为 UTC，高优先级快讯带 `[!]` | 每个来源按请求地址缓存 30 秒 |
 | `oms fetch` | 网页正文，长文附下一页的 `--offset` 值 | 每篇正文缓存 10 分钟 |
 
-查突发事件时，`--news` 搭配 `-r 1h`、`-r 6h` 或 `-r 12h`，只保留有明确发布时间的报道。`-r 24h` 等同于 `-r day`。一天及以上的时间窗也接受起始日当天只有日期的报道。使用 `-r 3h` 这类不支持的时间窗时，命令以状态码 2 退出。要搜索这段原文，用 `oms search -- -r 3h`。
+查突发事件时，`--news` 搭配 `-r 1h`、`-r 6h` 或 `-r 12h`，只保留有明确发布时间的报道。`-r 24h` 与 `-r 1d` 等同于 `day`，`7d` 与 `30d` 分别等同于 `week` 和 `month`。一天及以上的时间窗也接受起始日当天只有日期的报道。使用 `-r 3h` 这类不支持的时间窗或 `--limit 8` 这类误写参数时，命令以状态码 2 退出。要搜索这段原文，用 `oms search -- -r 3h`。
 
 `oms fetch` 打开 Google News 文章时，默认先解析原文地址，成功后翻页复用该地址，失败时直接报错。加 `--raw` 可读取原始响应。
 

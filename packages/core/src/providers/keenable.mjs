@@ -84,7 +84,11 @@ export async function fetchKeenable(url, opts) {
 		const errDetail = typeof item?.error === "string"
 			? item.error
 			: (item?.error?.message || (item?.error ? JSON.stringify(item.error) : "empty content"));
-		throw new Error(errDetail);
+		const err = new Error(errDetail);
+		if (/\b(?:http\s*)?(?:404|410)\b|does not exist|page not found|url not found/i.test(errDetail)) {
+			err.notFound = true;
+		}
+		throw err;
 	}
 	const totalReported = Number(item.total_chars);
 	return {
