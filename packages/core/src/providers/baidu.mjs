@@ -12,8 +12,8 @@ function requireBaiduKey(config) {
 	return key;
 }
 
-function chinaDateString(offsetDays = 0) {
-	const cst = new Date(Date.now() + 8 * 3600 * 1000 + offsetDays * 86400 * 1000);
+function chinaDateString(offsetDays = 0, now = Date.now()) {
+	const cst = new Date(now + 8 * 3600 * 1000 + offsetDays * 86400 * 1000);
 	return cst.toISOString().slice(0, 10);
 }
 
@@ -46,7 +46,7 @@ export async function searchBaidu(query, opts) {
 	}
 	if (recency === "day" || isHourly(recency)) {
 		searchFilter.range = {
-			page_time: { gte: chinaDateString(-1), lte: chinaDateString(0) },
+			page_time: { gte: chinaDateString(-1, opts.now), lte: chinaDateString(0, opts.now) },
 		};
 	} else if (recency === "week" || recency === "month" || recency === "year") {
 		body.search_recency_filter = recency;

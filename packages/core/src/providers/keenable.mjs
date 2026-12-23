@@ -85,6 +85,7 @@ export async function fetchKeenable(url, opts) {
 			? item.error
 			: (item?.error?.message || (item?.error ? JSON.stringify(item.error) : "empty content"));
 		const err = new Error(errDetail);
+		err.targetError = true;
 		if (/\b(?:http\s*)?(?:404|410)\b|does not exist|page not found|url not found/i.test(errDetail)) {
 			err.notFound = true;
 		}

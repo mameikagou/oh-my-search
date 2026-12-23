@@ -47,6 +47,7 @@ export function providerKeyId(name, config) {
  * @returns {null | { kind: "quota"|"transient", reason: string, cooldownMs: number }}
  */
 export function classifyProviderFailureDetail(err) {
+	if (err?.targetError) return null;
 	const msg = String(err?.message || err || "");
 	const statusMatch = msg.match(/\bHTTP (\d{3})\b/);
 	const status = statusMatch ? Number(statusMatch[1]) : 0;

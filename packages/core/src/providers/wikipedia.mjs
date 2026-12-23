@@ -1,5 +1,5 @@
 import { decodeHtmlEntities } from "../html.mjs";
-import { fetchText, normalizeDateTag } from "../http.mjs";
+import { BOT_USER_AGENT, fetchText, normalizeDateTag } from "../http.mjs";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -55,7 +55,7 @@ export async function searchWikipedia(query, opts) {
 		method: "GET",
 		headers: {
 			accept: "application/json",
-			"user-agent": "oh-my-search/0.4 (https://github.com/mameikagou/oh-my-search)",
+			"user-agent": BOT_USER_AGENT,
 		},
 		timeoutMs: 10000,
 		signal,
