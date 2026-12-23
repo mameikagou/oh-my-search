@@ -154,6 +154,7 @@ export async function assertPublicUrl(rawUrl, { lookup } = {}) {
 /** Valid recency windows for searches; anything else is rejected instead of being pasted into queries. */
 const RECENCY_HOURS = { "1h": 1, "6h": 6, "12h": 12, day: 24, week: 7 * 24, month: 30 * 24, year: 365 * 24 };
 export const RECENCY_VALUES = Object.freeze(Object.keys(RECENCY_HOURS));
+export const RECENCY_ALIASES = Object.freeze({ "24h": "day", "1d": "day", "7d": "week", "30d": "month" });
 export const SORT_VALUES = Object.freeze(["relevance", "time"]);
 
 export function isHourly(recency) {
@@ -163,9 +164,9 @@ export function isHourly(recency) {
 export function normalizeRecency(raw) {
 	const v = String(raw ?? "").trim().toLowerCase();
 	if (!v) return undefined;
-	if (v === "24h") return "day";
-	if (!RECENCY_VALUES.includes(v)) throw new Error(`Invalid recency "${raw}": use ${RECENCY_VALUES.join(", ")}`);
-	return v;
+	const canonical = RECENCY_ALIASES[v] || v;
+	if (!RECENCY_VALUES.includes(canonical)) throw new Error(`Invalid recency "${raw}": use ${RECENCY_VALUES.join(", ")}`);
+	return canonical;
 }
 
 /** Charset declared in the first bytes of an HTML/XML document (<meta charset>, http-equiv content, <?xml encoding>). */

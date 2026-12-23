@@ -83,7 +83,10 @@ export async function fetchTavily(url, opts) {
 	const text = String(item?.raw_content || item?.content || "").trim();
 	if (!item || !text) {
 		const failed = (parsed.failed_results || [])[0];
-		throw new Error(failed?.error || "tavily extract returned empty content");
+		const detail = failed?.error || "tavily extract returned empty content";
+		const err = new Error(detail);
+		if (/\b(?:http\s*)?(?:404|410)\b|does not exist|not found/i.test(String(detail))) err.notFound = true;
+		throw err;
 	}
 	return {
 		title: String(item.title || item.url || url).trim(),

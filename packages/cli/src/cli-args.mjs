@@ -39,6 +39,36 @@ const DEFAULT_ACCEPT = {
 	"--recency": (v) => core.RECENCY_VALUES.includes(v.toLowerCase()) || /^\d+[hdwmy]$/i.test(v),
 };
 
+// High-confidence misnamed search/CLI flags: rejected only when paired with a matching value shape so
+// technical queries like `mysql --limit` or `git --days ago` stay literal query text.
+const RECENCY_USAGE = `-r / --recency <${core.RECENCY_VALUES.join("|")}>`;
+const WINDOW_VALUE_RE = /^(?:\d+[hdwmy]?|hour|day|week|month|year|pd|pw|pm|py)$/i;
+const COMMON_FLAG_MISTAKES = Object.freeze({
+	"--limit": { target: "--num", usage: "-n / --num", accept: (v) => /^\d+$/.test(v) },
+	"--max-results": { target: "--num", usage: "-n / --num", accept: (v) => /^\d+$/.test(v) },
+	"--count": { target: "--num", usage: "-n / --num", accept: (v) => /^\d+$/.test(v) },
+	"--max-chars": { target: "--max-snippet", usage: "--max-snippet", accept: (v) => /^\d+$/.test(v) },
+	"--days": { target: "--recency", usage: RECENCY_USAGE, accept: (v) => /^\d+d?$/i.test(v) },
+	"--freshness": { target: "--recency", usage: RECENCY_USAGE, accept: (v) => WINDOW_VALUE_RE.test(v) },
+	"--time-range": { target: "--recency", usage: RECENCY_USAGE, accept: (v) => WINDOW_VALUE_RE.test(v) },
+	"--format": { target: "--json", usage: "--json", accept: (v) => /^(?:json|text|plain|md|markdown)$/i.test(v) },
+});
+
+function specHasFlag(spec, flag) {
+	return spec.valueFlags.includes(flag) || spec.boolFlags.includes(flag);
+}
+
+function commonFlagMistake(flagName, value, spec) {
+	const key = String(flagName || "").toLowerCase();
+	if (!Object.hasOwn(COMMON_FLAG_MISTAKES, key)) return null;
+	const rule = COMMON_FLAG_MISTAKES[key];
+	if (!specHasFlag(spec, rule.target)) return null;
+	if (value !== undefined && rule.accept(String(value))) {
+		return `Unknown option: ${flagName} (use ${rule.usage} instead; put -- before query text to search literally)`;
+	}
+	return null;
+}
+
 function shortFlagList(spec) {
 	const shorts = new Set();
 	for (const f of spec.valueFlags) if (/^-[a-z]$/i.test(f)) shorts.add(f);
@@ -90,11 +120,15 @@ export function editDistance(a, b) {
 function suggestFlag(token, spec) {
 	const name = token.split("=")[0];
 	if (!/^--[a-z][a-z0-9-]*$/i.test(name)) return null;
+	const lower = name.toLowerCase();
+	if (!spec.lenient && Object.hasOwn(COMMON_FLAG_MISTAKES, lower) && specHasFlag(spec, COMMON_FLAG_MISTAKES[lower].target)) {
+		return COMMON_FLAG_MISTAKES[lower].target;
+	}
 	let best = null;
 	let bestDist = Infinity;
 	for (const known of [...spec.valueFlags, ...spec.boolFlags, "--help"]) {
 		if (!known.startsWith("--")) continue;
-		const d = editDistance(name.toLowerCase(), known);
+		const d = editDistance(lower, known);
 		if (d > 0 && d < bestDist) {
 			best = known;
 			bestDist = d;
@@ -178,6 +212,8 @@ export function parseArgs(argv, spec, options = {}) {
 				const hint = suggestFlag(arg, spec);
 				return fail(`Unknown option: ${k}${hint ? ` (did you mean ${hint}?)` : ""}`);
 			}
+			const mistake = commonFlagMistake(k, v, spec);
+			if (mistake) return fail(mistake);
 			const hint = suggestFlag(arg, spec);
 			if (hint) notices.push(`treated "${arg}" as query text; did you mean ${hint}?`);
 			pos.push(arg);
@@ -245,6 +281,8 @@ export function parseArgs(argv, spec, options = {}) {
 				const hint = suggestFlag(arg, spec);
 				return fail(`Unknown option: ${arg}${hint ? ` (did you mean ${hint}?)` : ""}`);
 			}
+			const mistake = commonFlagMistake(arg, argv[i + 1], spec);
+			if (mistake) return fail(mistake);
 			const hint = suggestFlag(arg, spec);
 			if (hint) notices.push(`treated "${arg}" as query text; did you mean ${hint}?`);
 			else if (/^-[a-z]$/i.test(arg)) keptShort(arg, "");

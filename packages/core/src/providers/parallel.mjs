@@ -310,7 +310,17 @@ export async function fetchParallel(url, opts) {
 	const item = (parsed.results || [])[0];
 	if (!item) {
 		const errItem = (parsed.errors || [])[0];
-		throw new Error(errItem?.content || errItem?.error_type || "no content returned");
+		const base = errItem?.content || errItem?.error_type || "no content returned";
+		const code = Number(errItem?.http_status_code);
+		const msg = Number.isFinite(code) && code > 0 && !String(base).includes(String(code))
+			? `${base} (HTTP ${code})`
+			: base;
+		const err = new Error(msg);
+		if (code === 404 || code === 410) {
+			err.status = code;
+			err.notFound = true;
+		}
+		throw err;
 	}
 	const body =
 		typeof item.full_content === "string" && item.full_content.trim()
