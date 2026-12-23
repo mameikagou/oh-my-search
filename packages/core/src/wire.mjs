@@ -206,11 +206,15 @@ export async function wire({ minutes = 60, lang = "all", ticker = "", filter = "
 			if (!title || (terms.length && !terms.some((term) => title.toLowerCase().includes(term)))) continue;
 			let matched = normalizeTicker(row.ticker);
 			if (name === "yahoo" && tickers.length === 1) matched = tickers[0];
-			else if (tickers.length && !tickers.includes(matched)) {
-				const candidates = new Set([...extractTitleTickers(title), ...(row.symbols || []).map(normalizeTicker)]);
-				const matches = tickers.filter((s) => candidates.has(s) || candidates.has(yahooSymbol(s)));
-				if (!matches.length && name !== "yahoo") continue;
-				matched = matches.length === 1 ? matches[0] : undefined;
+			else if (tickers.length) {
+				const direct = matched && tickers.find((s) => s === matched || yahooSymbol(s) === yahooSymbol(matched));
+				if (direct) matched = direct;
+				else {
+					const candidates = new Set([...extractTitleTickers(title), ...(row.symbols || []).map(normalizeTicker)].map(yahooSymbol));
+					const matches = tickers.filter((s) => candidates.has(yahooSymbol(s)));
+					if (!matches.length && name !== "yahoo") continue;
+					matched = matches.length === 1 ? matches[0] : undefined;
+				}
 			}
 			hits.push({
 				title, publishedAt, lang: language, sources: [name], important: Boolean(row.important),

@@ -1,5 +1,33 @@
+import { CORE_VERSION } from "./version.mjs";
+
 export const USER_AGENT =
 	"Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+
+export const BOT_USER_AGENT = `oh-my-search/${CORE_VERSION} (https://github.com/mameikagou/oh-my-search)`;
+
+const WIKIMEDIA_HOSTS = [
+	"wikipedia.org",
+	"wiktionary.org",
+	"wikisource.org",
+	"wikibooks.org",
+	"wikiquote.org",
+	"wikiversity.org",
+	"wikivoyage.org",
+	"wikinews.org",
+	"wikimedia.org",
+	"wikidata.org",
+	"mediawiki.org",
+	"w.wiki",
+];
+
+/** Use an honest bot UA on Wikimedia projects (browser UAs trigger edge HTTP 429). */
+export function userAgentFor(rawUrl) {
+	try {
+		const host = new URL(String(rawUrl || "").trim()).hostname.toLowerCase().replace(/\.+$/, "");
+		if (WIKIMEDIA_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) return BOT_USER_AGENT;
+	} catch {}
+	return USER_AGENT;
+}
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -394,6 +422,9 @@ export function safeIsoFromTimestamp(raw) {
 	return dt.toISOString();
 }
 
+const NUMERIC_TIMESTAMP_RE = /^\d{9,}(?:\.\d+)?$/;
+const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:GMT|UTC|[ECMP][SD]T|AK[SD]T|H[SD]T|BST|CET|CEST|IST|JST))\b(?:\s*\([^)]*\))?\s*$/i;
+
 export function normalizeDateTag(raw) {
 	if (!raw) return "";
 	if (typeof raw === "number") {
@@ -401,6 +432,10 @@ export function normalizeDateTag(raw) {
 		return iso ? iso.slice(0, 10) : "";
 	}
 	const s = String(raw).trim();
+	if (NUMERIC_TIMESTAMP_RE.test(s)) {
+		const iso = safeIsoFromTimestamp(s);
+		return iso ? iso.slice(0, 10) : "";
+	}
 	const m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
 	if (m) {
 		const y = Number(m[1]);
@@ -422,10 +457,10 @@ export function normalizeTimestamp(raw) {
 		return safeIsoFromTimestamp(raw);
 	}
 	const s = String(raw).trim();
+	if (NUMERIC_TIMESTAMP_RE.test(s)) return safeIsoFromTimestamp(s);
 	if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return normalizeDateTag(s);
 	// 缺少时区时 Date.parse 会使用运行机器的本地时区，不能据此判断小时窗口。
-	if (/^\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(s)) return normalizeDateTag(s);
-	if (/\d{1,2}:\d{2}/.test(s)) {
+	if (/\d{1,2}:\d{2}/.test(s) && EXPLICIT_TZ_RE.test(s)) {
 		const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
 		if (ymd && !isValidYmd(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]))) return "";
 		const ms = Date.parse(s);

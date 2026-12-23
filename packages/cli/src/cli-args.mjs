@@ -52,6 +52,11 @@ const COMMON_FLAG_MISTAKES = Object.freeze({
 	"--freshness": { target: "--recency", usage: RECENCY_USAGE, accept: (v) => WINDOW_VALUE_RE.test(v) },
 	"--time-range": { target: "--recency", usage: RECENCY_USAGE, accept: (v) => WINDOW_VALUE_RE.test(v) },
 	"--format": { target: "--json", usage: "--json", accept: (v) => /^(?:json|text|plain|md|markdown)$/i.test(v) },
+	"--providers": {
+		target: "--provider",
+		usage: "-p / --provider",
+		accept: (v) => Boolean(core.resolveProviderList(v, { keys: {}, disabledProviders: [] })),
+	},
 });
 
 function specHasFlag(spec, flag) {
@@ -224,7 +229,7 @@ export function parseArgs(argv, spec, options = {}) {
 			const long = aliases[arg];
 			const next = argv[i + 1];
 			if (!spec.lenient) {
-				if (next === undefined) return fail(`Missing value for ${arg}`);
+				if (next === undefined || !String(next).trim()) return fail(`Missing value for ${arg}`);
 				flags[long] = String(next);
 				i++;
 				continue;

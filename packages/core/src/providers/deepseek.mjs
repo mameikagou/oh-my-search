@@ -34,12 +34,12 @@ export function truncateCodePoints(text, max) {
  * `site:a OR site:b`, `-site:c`, `after:YYYY-MM-DD`. Operators win over free text when space is short;
  * if even the operators don't fit they are dropped (exclusions are still hard-filtered locally afterwards).
  */
-export function buildDeepseekQuery(query, { domains, excludeDomains, recency } = {}) {
+export function buildDeepseekQuery(query, { domains, excludeDomains, recency, now } = {}) {
 	const ops = [];
 	if (domains?.length === 1) ops.push(`site:${domains[0]}`);
 	else if (domains?.length) ops.push(`(${domains.map((d) => `site:${d}`).join(" OR ")})`);
 	for (const d of excludeDomains || []) ops.push(`-site:${d}`);
-	const after = recency ? recencyToIsoDate(recency) : undefined;
+	const after = recency ? recencyToIsoDate(recency, now) : undefined;
 	if (after) ops.push(`after:${after}`);
 
 	const text = String(query || "").replace(/\s+/g, " ").trim();
@@ -68,7 +68,7 @@ export function parseDeepseekSearchResponse(parsed, { maxSnippet = 800 } = {}) {
 export async function searchDeepseek(query, opts) {
 	const { config, num = 8, domains, excludeDomains, recency, maxSnippet = 800, signal } = opts;
 	const apiKey = requireDeepseekKey(config);
-	const q = buildDeepseekQuery(query, { domains, excludeDomains, recency });
+	const q = buildDeepseekQuery(query, { domains, excludeDomains, recency, now: opts.now });
 	if (!q) throw new Error("deepseek: empty query");
 
 	const { response, body } = await fetchText(`${DEEPSEEK_ORIGIN}/v1/tools/search`, {

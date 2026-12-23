@@ -224,6 +224,7 @@ async function searchParallelRest(query, opts) {
 		method: "POST",
 		headers: restHeaders(config.keys.parallel),
 		body: JSON.stringify(payload),
+		redirect: "error",
 		timeoutMs: 18000,
 		signal,
 	});
@@ -248,6 +249,7 @@ async function fetchParallelRest(url, opts) {
 		method: "POST",
 		headers: restHeaders(config.keys.parallel),
 		body: JSON.stringify(payload),
+		redirect: "error",
 		timeoutMs: 18000,
 		signal,
 	});
@@ -316,10 +318,9 @@ export async function fetchParallel(url, opts) {
 			? `${base} (HTTP ${code})`
 			: base;
 		const err = new Error(msg);
-		if (code === 404 || code === 410) {
-			err.status = code;
-			err.notFound = true;
-		}
+		err.targetError = true;
+		if (Number.isFinite(code) && code > 0) err.status = code;
+		if (code === 404 || code === 410) err.notFound = true;
 		throw err;
 	}
 	const body =

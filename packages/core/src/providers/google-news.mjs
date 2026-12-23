@@ -4,7 +4,7 @@ import { HAN_RE, normalizeHost } from "../query.mjs";
 
 const WHEN = { day: "1d", week: "7d", month: "30d", year: "365d" };
 
-export const GOOGLE_NEWS_ARTICLE = /^https:\/\/news\.google\.com\/(?:rss\/)?articles\/[\w-]+(?:[?#]|$)/;
+export const GOOGLE_NEWS_ARTICLE = /^https:\/\/news\.google\.com\/(?:rss\/)?(?:articles|read)\/[\w-]+\/?(?:[?#]|$)/;
 
 // Google 的跳转页把同一篇文章的 ID、时间和签名放在同一个标签上。
 async function decodeArticle(href, signal) {

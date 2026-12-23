@@ -13,7 +13,7 @@ import {
 import { canonicalCacheUrl, getPageStore, getSearchStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
-import { assertHttpUrl, assertPublicUrl, fetchTextGuarded, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, USER_AGENT } from "./http.mjs";
+import { assertHttpUrl, assertPublicUrl, fetchTextGuarded, isHourly, isHttpUrl, normalizeRecency, redactUrlCredentials, SORT_VALUES, userAgentFor } from "./http.mjs";
 import {
 	classifyProviderFailureDetail,
 	clearProviderHealth,
@@ -589,7 +589,7 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, all
 			headers: {
 				accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
 				"accept-language": acceptLanguageFor(href),
-				"user-agent": USER_AGENT,
+				"user-agent": userAgentFor(href),
 			},
 			timeoutMs,
 			signal,
@@ -775,8 +775,8 @@ const REMOTE_READER_STEPS = new Set(["keenable", "parallel", "anysearch", "jina"
 /** Errors where a remote reader failed to reach the target (provider outage or anti-bot block), not a clean miss. */
 function isBlockedOrProviderFailure(err) {
 	if (classifyProviderFailureDetail(err)) return true;
-	if (err?.challenged || err?.status === 403 || err?.status === 429) return true;
-	return /\b(?:403|429)\b|bot-check|challenge|blocked|captcha|cloudflare|rate limit/i.test(String(err?.message || ""));
+	if (err?.challenged || err?.status === 401 || err?.status === 402 || err?.status === 403 || err?.status === 429 || err?.status >= 500) return true;
+	return /\b(?:401|402|403|429|5\d{2})\b|bot-check|challenge|blocked|captcha|cloudflare|rate limit|timeout|timed out/i.test(String(err?.message || ""));
 }
 
 async function runFetchStep(step, href, args) {
@@ -946,7 +946,7 @@ export async function fetchPage(url, options = {}) {
 			if (expanded.content.length > held) {
 				remember(expanded);
 				cachedEntry = null;
-				return buildView(expanded, { offset, maxChars, cached: false, objective, href, fallbacks: [] });
+				return buildView(expanded, { offset, maxChars, cached: false, objective, href, fallbacks: [], warnings: explicitWarnings });
 			}
 			// Upstream gave nothing more: remember that so later pages don't re-request (keeps the original expiry).
 			const exhausted = { ...cachedEntry.value, expansionExhausted: true };
@@ -969,6 +969,7 @@ export async function fetchPage(url, options = {}) {
 			objective,
 			href,
 			fallbacks: [],
+			warnings: explicitWarnings,
 		});
 	}
 
