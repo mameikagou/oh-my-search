@@ -412,7 +412,8 @@ async function cmdFetch(argv) {
 	if (pos.length > 1) usageError(`fetch takes one URL (got ${pos.length}: ${pos.join(" ")})`);
 
 	const url = pos[0];
-	const maxChars = Math.max(500, Math.min(40000, Number(flags["--max-chars"] ?? 12000) || 12000));
+	const rawMaxChars = flags["--max-chars"] !== undefined ? Number(flags["--max-chars"]) : NaN;
+	const maxChars = Math.max(500, Math.min(40000, Number.isFinite(rawMaxChars) ? rawMaxChars : 12000));
 	const res = await fetchPage(url, {
 		provider: flags["--provider"] || "auto",
 		maxChars,

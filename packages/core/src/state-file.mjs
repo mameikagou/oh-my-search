@@ -46,10 +46,47 @@ const STRICT_LOCK_WAIT_MS = 2_000;
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 const sleepSync = (ms) => Atomics.wait(sleepBuffer, 0, 0, ms);
 
+function tryBreakStaleLock(lock) {
+	const breaker = `${lock}.break`;
+	let fd;
+	try {
+		fd = fs.openSync(breaker, "wx", 0o600);
+	} catch (err) {
+		if (err?.code === "EEXIST") {
+			try {
+				if (Date.now() - fs.lstatSync(breaker).mtimeMs > LOCK_STALE_MS) fs.unlinkSync(breaker);
+			} catch {
+				// already gone or unremovable
+			}
+		}
+		return false;
+	}
+	try {
+		fs.closeSync(fd);
+		try {
+			const st = fs.lstatSync(lock);
+			if (!st.isDirectory() && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+				fs.unlinkSync(lock);
+				return true;
+			}
+		} catch {
+			// already replaced, gone, or unremovable
+		}
+		return false;
+	} finally {
+		try {
+			fs.unlinkSync(breaker);
+		} catch {
+			// already removed
+		}
+	}
+}
+
 /**
  * Best-effort cross-process lock (`<file>.lock`, created with O_EXCL). Waits up to waitMs; a lock older than
- * LOCK_STALE_MS (crashed holder) is broken. Each lock stores a unique ownership token so a slow holder can
- * never unlink another process's replacement lock. Returns a release function, or null when the lock could not be taken.
+ * LOCK_STALE_MS (crashed holder) is broken via an atomic `.break` file after re-checking mtime. Each lock stores
+ * a unique ownership token so a slow holder can never unlink another process's replacement lock.
+ * Returns a release function, or null when the lock could not be taken.
  */
 function acquireLock(file, waitMs = LOCK_WAIT_MS) {
 	const lock = `${file}.lock`;
@@ -77,16 +114,19 @@ function acquireLock(file, waitMs = LOCK_WAIT_MS) {
 			};
 		} catch (err) {
 			if (err?.code !== "EEXIST") return null;
+			let retryImmediately = false;
 			try {
-				if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
-					fs.unlinkSync(lock);
-					continue;
+				const st = fs.lstatSync(lock);
+				if (st.isDirectory()) return null;
+				if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+					retryImmediately = tryBreakStaleLock(lock);
 				}
-			} catch {
-				continue; // released meanwhile
+			} catch (statErr) {
+				if (statErr?.code !== "ENOENT") return null;
+				retryImmediately = true;
 			}
 			if (Date.now() >= deadline) return null;
-			sleepSync(2 + Math.floor(Math.random() * 4));
+			if (!retryImmediately) sleepSync(2 + Math.floor(Math.random() * 4));
 		}
 	}
 }

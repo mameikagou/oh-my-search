@@ -45,7 +45,7 @@ import {
 	xStatusDateFromUrl,
 } from "./providers/fxtwitter.mjs";
 import { extractGithubScope, searchGithub } from "./providers/github.mjs";
-import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
+import { fetchGithub, parseGithubUrl, resolveGithubToken, tokenRateKey } from "./providers/github-fetch.mjs";
 import { GOOGLE_NEWS_ARTICLE, resolveGoogleNews, searchGoogleNews } from "./providers/google-news.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
@@ -158,7 +158,7 @@ const VERTICAL_HEDGE_MS = 2500;
 const MIN_FALLBACK_BUDGET_MS = 4500;
 
 /** Everything that changes which sources run or how hits are cut; cooldowns are left out (they heal within minutes). */
-function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, sort, num, maxSnippet, config }) {
+function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recency, sort, num, maxSnippet, config, ghCliKeyId = "" }) {
 	const keyIds = PROVIDER_CATALOG.filter((p) => p.supportsSearch).map((p) => `${p.id}:${providerKeyId(p.id, config)}`);
 	const searx = config.searxng || {};
 	const searxEndpoint = redactUrlCredentials(searx.endpoint || "");
@@ -186,6 +186,8 @@ function searchCacheKey({ rawProvider, rawQuery, domains, excludeDomains, recenc
 		[...(config.rank?.demoteHosts || [])].sort(),
 		[...(config.rank?.preferHosts || [])].sort(),
 		Boolean(config.github?.useGhCli),
+		ghCliKeyId,
+		config.deepseek?.keySource || "",
 	]);
 }
 
@@ -239,6 +241,16 @@ export async function search(query, options = {}) {
 	}
 
 	const searchStore = news || isCacheDisabledByEnv() ? null : options.searchStore || getSearchStore();
+	const verticalPreview = isDefaultMode && !news ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
+	let ghCliKeyId = "";
+	if (
+		searchStore &&
+		config.github?.useGhCli &&
+		!config.keys?.github &&
+		(providerList.includes("github") || verticalPreview.exclusive === "github" || verticalPreview.extra.includes("github"))
+	) {
+		ghCliKeyId = tokenRateKey((await resolveGithubToken(config)).token);
+	}
 	const cacheKey = searchStore && searchCacheKey({
 		rawProvider,
 		rawQuery: parsedQuery.rawQuery,
@@ -249,6 +261,7 @@ export async function search(query, options = {}) {
 		num,
 		maxSnippet,
 		config,
+		ghCliKeyId,
 	});
 	const cachedEntry = searchStore && !options.noCache ? searchStore.get(cacheKey) : null;
 	if (cachedEntry) {
@@ -576,7 +589,10 @@ export async function search(query, options = {}) {
 		...(excludeDomains?.length ? { excludeDomains } : {}),
 	};
 	// Only complete answers are reused: a source that errored (429, 5xx) might answer on the next try.
-	if (searchStore && hits.length && !timings.some((t) => t.status === "error")) searchStore.set(cacheKey, result);
+	const hasPrivateGithub = fulfilled.some((r) => r?.private);
+	if (searchStore && hits.length && !timings.some((t) => t.status === "error")) {
+		searchStore.set(cacheKey, result, { disk: !hasPrivateGithub });
+	}
 	return { ...result, cached: false };
 }
 
@@ -594,7 +610,7 @@ function looksBinaryBody(body) {
 	return bad / head.length > 0.02;
 }
 
-async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, allowPrivateNetwork = true } = {}) {
+async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, allowPrivateNetwork = true, lookup } = {}) {
 	const href = assertHttpUrl(url);
 	const { response, body, truncated, finalUrl: guardedUrl } = await fetchTextGuarded(
 		href,
@@ -609,6 +625,7 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, all
 			signal,
 		},
 		allowPrivateNetwork,
+		lookup ? { lookup } : undefined,
 	);
 	if (!response.ok) {
 		const htmlTitle = body.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] || "";
@@ -698,12 +715,13 @@ function resolveFetchChain(mode, href, { config, githubRoute, noCache, nowMs = D
 	}
 	if (noCache && !isXStatus && !isXDomain) {
 		// --no-cache: the caller wants the page as it is now. Remote readers answer from their own index unless we
-		// can tell them not to; Jina can (`x-no-cache`) and also renders JS (CSR shells that defeat `local`), so it
-		// goes right after the cheap direct fetch. Remote objective readers would only summarize a snapshot — the
-		// live full text gets the local BM25 extractor instead, so the order is the same with or without objective.
+		// can tell them not to; Jina (`x-no-cache`) and keyed Parallel (`fetch_policy`) both honor it, so they go
+		// right after the cheap direct fetch. Remote objective readers would only summarize a snapshot — the live
+		// full text gets the local BM25 extractor instead, so the order is the same with or without objective.
 		const head = chain.filter((step) => step === "github" || step === "local");
 		if (!head.includes("local")) head.push("local");
-		chain = [...head, "jina", ...chain.filter((step) => !head.includes(step) && step !== "jina")];
+		const fresh = config.keys?.parallel ? ["jina", "parallel"] : ["jina"];
+		chain = [...head, ...fresh, ...chain.filter((step) => !head.includes(step) && !fresh.includes(step))];
 	}
 	if (config.keys?.tavily) chain.push("tavily");
 	// Paid: last resort, and only when the user gave oh-my-search its own DeepSeek key.
@@ -806,9 +824,9 @@ async function runFetchStep(step, href, args) {
 	return res;
 }
 
-async function dispatchFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache, allowPrivateNetwork = true }) {
+async function dispatchFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache, allowPrivateNetwork = true, lookup }) {
 	if (step === "local") {
-		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal, allowPrivateNetwork });
+		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal, allowPrivateNetwork, lookup });
 	}
 	if (step === "fxtwitter") return fetchFxTwitter(href, { signal });
 	if (step === "github") return fetchGithub(href, { config, signal });
@@ -844,7 +862,7 @@ function toDocument(res) {
 	}
 	const doc = {
 		title: res.title,
-		finalUrl: res.finalUrl,
+		finalUrl: redactUrlCredentials(res.finalUrl || ""),
 		content,
 		source: res.source,
 		extraction: res.extraction || "full",
@@ -868,10 +886,13 @@ function toDocument(res) {
 export async function fetchPage(url, options = {}) {
 	const nowMs = Date.now();
 	const config = stripQuotaCooledKeys(options.config || loadConfig(), nowMs);
-	const maxChars = Math.max(500, Math.min(40000, Number(options.maxChars) || 12000));
+	const rawMaxChars =
+		options.maxChars === undefined || options.maxChars === null || options.maxChars === "" ? NaN : Number(options.maxChars);
+	const maxChars = Math.max(500, Math.min(40000, Number.isFinite(rawMaxChars) ? Math.floor(rawMaxChars) : 12000));
 	const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
 	const objective = options.objective ? String(options.objective).trim() || undefined : undefined;
 	const raw = Boolean(options.raw);
+	const lookupOpt = options.lookup ? { lookup: options.lookup } : undefined;
 	// noCache (--no-cache) = "I need the page as it is now":
 	//   - local cache: bypass *reads* only; a fresh successful fetch still refreshes it (so a bad entry self-heals);
 	//   - upstream: forwarded to readers that support it (Jina x-no-cache, Parallel API fetch_policy) and those
@@ -895,12 +916,19 @@ export async function fetchPage(url, options = {}) {
 	const googleNews = !raw && GOOGLE_NEWS_ARTICLE.test(original);
 	// 先校验再读共享缓存，以免 MCP 读到 CLI 缓存的内网页面。新闻链接的目标和各次重定向也必须是公网地址。
 	const allowPrivateNetwork = !googleNews && options.allowPrivateNetwork !== false;
-	if (!allowPrivateNetwork) await assertPublicUrl(original);
+	if (!allowPrivateNetwork) await assertPublicUrl(original, lookupOpt);
 	const href = googleNews ? await resolveGoogleNews(original, { store, bypassRead, signal }) : original;
 	if (googleNews && mode === "auto" && href === original) {
 		throw new Error("Could not resolve the publisher URL for this Google News article");
 	}
 	const githubRoute = parseGithubUrl(href);
+	let ghAuthTag = "";
+	if (githubRoute) {
+		const explicitGh = String(config.keys?.github || "").trim();
+		if (explicitGh) ghAuthTag = tokenRateKey(explicitGh);
+		else if (config.github?.useGhCli) ghAuthTag = tokenRateKey((await resolveGithubToken(config)).token);
+		else ghAuthTag = "anon";
+	}
 	const chain = resolveFetchChain(mode, href, {
 		config,
 		githubRoute,
@@ -919,7 +947,7 @@ export async function fetchPage(url, options = {}) {
 			if (cd) explicitWarnings.push(`${describeCooldown(mode, cd, nowMs)}; trying anyway because it was requested explicitly`);
 		}
 	}
-	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
+	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}${ghAuthTag ? `|gh:${ghAuthTag}` : ""}`;
 
 	// Objective: any full document (cached or freshly fetched by local/github/jina) is answered by the local BM25
 	// extractor in buildView(). When local cannot read a page (403/JS-shell), remote objective-aware readers
@@ -928,28 +956,38 @@ export async function fetchPage(url, options = {}) {
 
 	// Specialized routes (GitHub API / FxTwitter): when they fail and a generic reader answers instead, that answer
 	// is a degraded page shell — keep it briefly in memory only, never on disk, so one network blip can't stick.
-	const isPrivateUrl = (rawUrl) => {
+	const isPrivateUrl = async (rawUrl) => {
+		if (!rawUrl) return false;
 		try {
-			return isPrivateHostname(new URL(String(rawUrl || "")).hostname);
+			if (isPrivateHostname(new URL(String(rawUrl)).hostname)) return true;
 		} catch {
 			return false;
 		}
+		try {
+			await assertPublicUrl(rawUrl, lookupOpt);
+			return false;
+		} catch (err) {
+			return err?.code === "OMS_PRIVATE_NETWORK";
+		}
 	};
-	const isPrivateDoc = (doc) => Boolean(doc?.private) || isPrivateUrl(href) || isPrivateUrl(doc?.finalUrl);
+	const isPrivateDoc = async (doc) =>
+		Boolean(doc?.private) ||
+		(await isPrivateUrl(href)) ||
+		(Boolean(doc?.finalUrl) && doc.finalUrl !== href && (await isPrivateUrl(doc.finalUrl)));
 	const primaryStep = mode === "auto" && (chain[0] === "github" || chain[0] === "fxtwitter") ? chain[0] : null;
-	const remember = (doc) => {
+	const remember = async (doc) => {
 		if (doc.extraction !== "full") return;
 		if (primaryStep && doc.source !== primaryStep) {
 			store.set(cacheKey, doc, { disk: false, ttlMs: DEGRADED_TTL_MS });
 		} else {
-			store.set(cacheKey, doc, { disk: !isPrivateDoc(doc) });
+			store.set(cacheKey, doc, { disk: !(await isPrivateDoc(doc)) });
 		}
 	};
 
 	let cachedEntry = bypassRead ? null : store.get(cacheKey);
 	if (cachedEntry && !allowPrivateNetwork) {
 		const cachedFinal = cachedEntry.value?.finalUrl;
-		if (cachedFinal && cachedFinal !== href) await assertPublicUrl(cachedFinal);
+		if (cachedFinal && cachedFinal !== href) await assertPublicUrl(cachedFinal, lookupOpt);
 	}
 	const fetchCapFor = (need) => Math.min(FETCH_CAP_MAX, Math.max(FETCH_CAP, need));
 
@@ -970,7 +1008,7 @@ export async function fetchPage(url, options = {}) {
 			const want = fetchCapFor(Math.max((cachedEntry.value.upstreamTotalChars || 0) + 100, offset + maxChars + 1000, held * 2));
 			const expanded = toDocument(await runFetchStep("keenable", href, { config, fetchCap: want, signal }));
 			if (expanded.content.length > held) {
-				remember(expanded);
+				await remember(expanded);
 				cachedEntry = null;
 				return buildView(expanded, { offset, maxChars, cached: false, objective, href, fallbacks: [], warnings: explicitWarnings });
 			}
@@ -978,7 +1016,9 @@ export async function fetchPage(url, options = {}) {
 			const exhausted = { ...cachedEntry.value, expansionExhausted: true };
 			// Same storage policy as the entry it replaces: a degraded memory-only fallback must not get promoted to disk.
 			const left = (cachedEntry.ttlMs ?? store.ttlMs) - (Date.now() - cachedEntry.storedAt);
-			if (left > 1000) store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !isPrivateDoc(exhausted), ttlMs: left });
+			if (left > 1000) {
+				store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !(await isPrivateDoc(exhausted)), ttlMs: left });
+			}
 			cachedEntry = { ...cachedEntry, value: exhausted };
 		} catch (err) {
 			if (signal?.aborted) throw err;
@@ -1002,7 +1042,7 @@ export async function fetchPage(url, options = {}) {
 	// The fetch cap is part of the key: a request paging deep into a long document must not join (and be answered by)
 	// an in-flight first-page fetch that only asks the reader for the default 60k chars.
 	const flightCap = fetchCapFor(offset + maxChars + 1000);
-	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}|cap:${flightCap}`;
+	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}|cap:${flightCap}|${allowPrivateNetwork ? "priv" : "pub"}`;
 	const run = async () => {
 		const errors = [];
 		const stepWarnings = [];
@@ -1024,6 +1064,7 @@ export async function fetchPage(url, options = {}) {
 			signal: stepSignal,
 			noCache: upstreamNoCache,
 			allowPrivateNetwork,
+			lookup: options.lookup,
 		});
 		let start = 0;
 		let stoppedNotFound = false;
@@ -1041,7 +1082,7 @@ export async function fetchPage(url, options = {}) {
 				);
 				if (chain[index] !== "local") recordProviderSuccess(chain[index], Date.now(), providerKeyId(chain[index], config));
 				const doc = toDocument(value);
-				remember(doc);
+				await remember(doc);
 				if (index === 1) errors.push(`${chain[0]}: no answer within ${hedgeDelayMs}ms, ${chain[1]} answered first`);
 				return { doc, cached: false, errors, stepWarnings };
 			} catch (err) {
@@ -1066,7 +1107,7 @@ export async function fetchPage(url, options = {}) {
 				const res = await runFetchStep(step, href, stepArgs(step, signal));
 				if (step !== "local") recordProviderSuccess(step, Date.now(), providerKeyId(step, config));
 				const doc = toDocument(res);
-				remember(doc);
+				await remember(doc);
 				return { doc, cached: false, errors, stepWarnings };
 			} catch (err) {
 				if (signal?.aborted) throw signal.reason ?? err;
@@ -1097,6 +1138,9 @@ export async function fetchPage(url, options = {}) {
 	};
 	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
 	const { doc, cached, cacheAgeMs, errors, stepWarnings } = signal ? await run() : await store.coalesce(flightKey, run);
+	if (!allowPrivateNetwork && doc.finalUrl && doc.finalUrl !== href) {
+		await assertPublicUrl(doc.finalUrl, lookupOpt);
+	}
 	const warnings = [...explicitWarnings, ...(stepWarnings || [])];
 	if (upstreamNoCache && !cached && !honorsNoCache(doc.source, config)) {
 		warnings.push(

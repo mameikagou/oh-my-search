@@ -280,7 +280,7 @@ export function parseArgs(argv, spec, options = {}) {
 				}
 				return fail(`Missing value for ${arg}`);
 			}
-			if (!String(next).trim() || (!spec.lenient && isKnownOptionToken(String(next)))) return fail(`Missing value for ${arg}`);
+			if (!String(next).trim() || isKnownOptionToken(String(next))) return fail(`Missing value for ${arg}`);
 			setValue(arg, String(next));
 			i++;
 			continue;

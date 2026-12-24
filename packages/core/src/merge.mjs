@@ -748,7 +748,9 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				if (host) hostCounts.set(host, count + 1);
 				entry.h._order = order;
 			}
-			entries.sort((a, b) => a.band - b.band || a.overflow - b.overflow);
+			const group = (entry) =>
+				sort === "time" ? entry.band : entry.tier >= STALE_TIER - 2 ? 4 : entry.band >= 2 && entry.tier > 0 ? 2 : 0;
+			entries.sort((a, b) => group(a) - group(b) || a.overflow - b.overflow);
 		}
 		ordered = entries.map((entry) => entry.h);
 	} else {

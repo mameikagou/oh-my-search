@@ -196,7 +196,13 @@ export function createStore(options = {}) {
 			const entryTtl = Number.isFinite(opts.ttlMs) ? Math.min(opts.ttlMs, ttlMs) : undefined;
 			const json = JSON.stringify({ v: 1, key, storedAt, ...(entryTtl !== undefined ? { ttlMs: entryTtl } : {}), value });
 			const bytes = Buffer.byteLength(json);
-			if (bytes > maxEntryBytes) return false;
+			if (bytes > maxEntryBytes) {
+				memoryDelete(key);
+				try {
+					fs.unlinkSync(fileFor(key));
+				} catch {}
+				return false;
+			}
 			memorySet(key, { storedAt, value, bytes, ttlMs: entryTtl, memoryOnly: opts.disk === false });
 			if (opts.disk !== false) diskSet(key, { json });
 			else {

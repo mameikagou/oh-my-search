@@ -334,8 +334,10 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 			if (p.status !== "fulfilled") return;
 			const v = p.value;
 			// Page with the URL that was fetched: the cache is keyed by it, not by the (unverified) redirect target.
-			const more = v.hasMore ? `\n\n[more: fetch_content url=${topUrls[idx]} offset=${v.nextOffset}]` : "";
-			sections.push(`---\n### Fetched: ${v.title}\nURL: ${v.finalUrl} (via ${v.source})\n\n${v.content}${more}`);
+			const safeReqUrl = redactUrlCredentials(topUrls[idx]);
+			const safeFinalUrl = redactUrlCredentials(v.finalUrl || "");
+			const more = v.hasMore ? `\n\n[more: fetch_content url=${safeReqUrl} offset=${v.nextOffset}]` : "";
+			sections.push(`---\n### Fetched: ${v.title}\nURL: ${safeFinalUrl} (via ${v.source})\n\n${v.content}${more}`);
 		});
 	}
 
@@ -360,7 +362,9 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 	if (!urls.length) throw new ToolInputError("No URL provided. Pass `url` or `urls`.");
 	const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
 	if (offset > 0 && urls.length > 1) throw new ToolInputError("`offset` works with a single `url`; page one URL at a time.");
-	const maxChars = Math.max(500, Math.min(40000, Number(params.maxChars ?? DEFAULT_FETCH_CHARS) || DEFAULT_FETCH_CHARS));
+	const rawMaxChars =
+		params.maxChars === undefined || params.maxChars === null || params.maxChars === "" ? NaN : Number(params.maxChars);
+	const maxChars = Math.max(500, Math.min(40000, Number.isFinite(rawMaxChars) ? Math.floor(rawMaxChars) : DEFAULT_FETCH_CHARS));
 	const perPageCap = urls.length > 1 ? Math.max(500, Math.min(maxChars, Math.floor(MULTI_URL_BUDGET / urls.length))) : maxChars;
 	const raw = params.mode === "raw";
 	const provider = typeof params.provider === "string" && params.provider.trim() ? params.provider.trim() : "auto";

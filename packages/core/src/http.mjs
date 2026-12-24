@@ -306,9 +306,10 @@ export async function fetchText(url, options = {}) {
 const MAX_REDIRECTS = 8;
 
 /** fetchText that re-checks every redirect hop against the private-network guard (manual redirects). */
-export async function fetchTextGuarded(href, init, allowPrivateNetwork = false) {
+export async function fetchTextGuarded(href, init, allowPrivateNetwork = false, { lookup } = {}) {
 	if (allowPrivateNetwork) return fetchText(href, { ...init, redirect: "follow" });
-	let current = await assertPublicUrl(href);
+	const lookupOpt = lookup ? { lookup } : undefined;
+	let current = await assertPublicUrl(href, lookupOpt);
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
 		const res = await fetchText(current, { ...init, redirect: "manual" });
 		const location = res.response.headers.get("location");
@@ -316,7 +317,8 @@ export async function fetchTextGuarded(href, init, allowPrivateNetwork = false) 
 			// Response.url is empty for manual fetches; keep the URL we actually ended on.
 			return { ...res, finalUrl: current };
 		}
-		current = await assertPublicUrl(new URL(location, current).href);
+		if (hop === MAX_REDIRECTS) break;
+		current = await assertPublicUrl(new URL(location, current).href, lookupOpt);
 	}
 	throw new Error(`too many redirects (>${MAX_REDIRECTS})`);
 }
@@ -425,7 +427,31 @@ export function safeIsoFromTimestamp(raw) {
 }
 
 const NUMERIC_TIMESTAMP_RE = /^\d{9,}(?:\.\d+)?$/;
-const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2}|\b(?:GMT|UTC|[ECMP][SD]T|AK[SD]T|H[SD]T|BST|CET|CEST|IST|JST))\b(?:\s*\([^)]*\))?\s*$/i;
+const TZ_ABBR_OFFSETS = {
+	UTC: "+00:00",
+	GMT: "+00:00",
+	EST: "-05:00",
+	EDT: "-04:00",
+	CST: "-06:00",
+	CDT: "-05:00",
+	MST: "-07:00",
+	MDT: "-06:00",
+	PST: "-08:00",
+	PDT: "-07:00",
+	AKST: "-09:00",
+	AKDT: "-08:00",
+	HST: "-10:00",
+	HDT: "-09:00",
+	BST: "+01:00",
+	CET: "+01:00",
+	CEST: "+02:00",
+	IST: "+05:30",
+	JST: "+09:00",
+};
+const TZ_ABBR_RE = /\b(GMT|UTC|[ECMP][SD]T|AK[SD]T|H[SD]T|BST|CET|CEST|IST|JST)\b(?:\s*\([^)]*\))?\s*$/i;
+const SHORT_OFFSET_RE = /(?<!\d-\d{2})([+-](?:0\d|1[0-4]))(?:\s*\([^)]*\))?\s*$/;
+const EXPLICIT_TZ_RE =
+	/(?:Z|(?<!\d-\d{2})[+-](?:0\d|1[0-4])(?::?[0-5]\d)?|\b(?:GMT|UTC|[ECMP][SD]T|AK[SD]T|H[SD]T|BST|CET|CEST|IST|JST))\b(?:\s*\([^)]*\))?\s*$/i;
 
 export function normalizeDateTag(raw) {
 	if (!raw) return "";
@@ -465,7 +491,10 @@ export function normalizeTimestamp(raw) {
 	if (/\d{1,2}:\d{2}/.test(s) && EXPLICIT_TZ_RE.test(s)) {
 		const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
 		if (ymd && !isValidYmd(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]))) return "";
-		const ms = Date.parse(s);
+		const normalized = s
+			.replace(TZ_ABBR_RE, (_, tz) => TZ_ABBR_OFFSETS[tz.toUpperCase()])
+			.replace(SHORT_OFFSET_RE, "$1:00");
+		const ms = Date.parse(normalized);
 		if (Number.isFinite(ms) && Math.abs(ms) <= 8.64e15) {
 			const dt = new Date(ms);
 			const yr = dt.getUTCFullYear();

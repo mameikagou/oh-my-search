@@ -85,10 +85,47 @@ function quotaProtectsEntry(prev, now, keyId) {
 	return true;
 }
 
+function applyTransientStrike(prev, detail, now) {
+	const fresh = typeof prev.lastStrikeAt === "number" && now - prev.lastStrikeAt <= STRIKE_WINDOW_MS;
+	const strikes = (fresh ? prev.strikes || 0 : 0) + 1;
+	const next = { ...prev, kind: "transient", strikes, lastStrikeAt: now, reason: detail.reason };
+	delete next.keyId;
+	let tripped = false;
+	if (strikes >= STRIKES_TO_TRIP) {
+		next.until = now + detail.cooldownMs;
+		next.tripCount = strikes;
+		tripped = !(typeof prev.until === "number" && prev.until > now);
+	}
+	return { next, tripped };
+}
+
+function applyTransientCut(prev, now) {
+	const fresh = typeof prev.lastCutAt === "number" && now - prev.lastCutAt <= STRIKE_WINDOW_MS;
+	const cuts = (fresh ? prev.cuts || 0 : 0) + 1;
+	const next = { ...prev, kind: "transient", cuts, lastCutAt: now };
+	let tripped = false;
+	if (cuts >= CUTS_TO_TRIP) {
+		next.until = now + HEALTH_COOLDOWN_MS;
+		next.reason = "no response (cut)";
+		next.tripCount = cuts;
+		tripped = !(typeof prev.until === "number" && prev.until > now);
+	}
+	return { next, tripped };
+}
+
 export function recordProviderSuccess(name, now = Date.now(), keyId) {
 	updateJsonFile(stateFile(), (state) => {
 		const prev = state[name];
-		if (!prev || quotaProtectsEntry(prev, now, keyId)) return null;
+		if (!prev) return null;
+		if (quotaProtectsEntry(prev, now, keyId)) {
+			if ((!keyId || keyId === "anon") && prev.transient) {
+				const next = { ...prev };
+				delete next.transient;
+				state[name] = next;
+				return state;
+			}
+			return null;
+		}
 		delete state[name];
 		return state;
 	});
@@ -130,19 +167,16 @@ export function recordProviderFailure(name, err, now = Date.now(), keyId) {
 			return state;
 		}
 		if (quotaProtectsEntry(prev0, now, keyId)) {
-			return null;
+			if (keyId && keyId !== "anon") return null;
+			const res = applyTransientStrike(prev0.transient || {}, detail, now);
+			tripped = res.tripped;
+			state[name] = { ...prev0, transient: res.next };
+			return state;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;
-		const fresh = typeof prev.lastStrikeAt === "number" && now - prev.lastStrikeAt <= STRIKE_WINDOW_MS;
-		const strikes = (fresh ? prev.strikes || 0 : 0) + 1;
-		const next = { ...prev, kind: "transient", strikes, lastStrikeAt: now, reason: detail.reason };
-		delete next.keyId;
-		if (strikes >= STRIKES_TO_TRIP) {
-			next.until = now + detail.cooldownMs;
-			next.tripCount = strikes;
-			tripped = !(typeof prev.until === "number" && prev.until > now);
-		}
-		state[name] = next;
+		const res = applyTransientStrike(prev, detail, now);
+		tripped = res.tripped;
+		state[name] = res.next;
 		return state;
 	});
 	return tripped;
@@ -158,19 +192,16 @@ export function recordProviderCut(name, now = Date.now(), keyId) {
 	updateJsonFile(stateFile(), (state) => {
 		const prev0 = state[name] || {};
 		if (quotaProtectsEntry(prev0, now, keyId)) {
-			return null;
+			if (keyId && keyId !== "anon") return null;
+			const res = applyTransientCut(prev0.transient || {}, now);
+			tripped = res.tripped;
+			state[name] = { ...prev0, transient: res.next };
+			return state;
 		}
 		const prev = prev0.kind === "quota" ? {} : prev0;
-		const fresh = typeof prev.lastCutAt === "number" && now - prev.lastCutAt <= STRIKE_WINDOW_MS;
-		const cuts = (fresh ? prev.cuts || 0 : 0) + 1;
-		const next = { ...prev, kind: "transient", cuts, lastCutAt: now };
-		if (cuts >= CUTS_TO_TRIP) {
-			next.until = now + HEALTH_COOLDOWN_MS;
-			next.reason = "no response (cut)";
-			next.tripCount = cuts;
-			tripped = !(typeof prev.until === "number" && prev.until > now);
-		}
-		state[name] = next;
+		const res = applyTransientCut(prev, now);
+		tripped = res.tripped;
+		state[name] = res.next;
 		return state;
 	});
 	return tripped;
@@ -179,15 +210,28 @@ export function recordProviderCut(name, now = Date.now(), keyId) {
 /** `{ until, reason, strikes, kind, keyId? }` while the breaker is open for `keyId`, else null. */
 export function providerCooldown(name, now = Date.now(), keyId) {
 	const entry = readJsonFile(stateFile())[name];
-	if (!entry || typeof entry.until !== "number" || entry.until <= now) return null;
-	if (entry.keyId && keyId && entry.keyId !== keyId) return null;
-	return {
-		until: entry.until,
-		reason: entry.reason || "errors",
-		strikes: entry.tripCount || entry.strikes || entry.cuts || STRIKES_TO_TRIP,
-		kind: entry.kind || "transient",
-		...(entry.keyId ? { keyId: entry.keyId } : {}),
-	};
+	if (!entry) return null;
+	if (typeof entry.until === "number" && entry.until > now) {
+		if (!entry.keyId || !keyId || entry.keyId === keyId) {
+			return {
+				until: entry.until,
+				reason: entry.reason || "errors",
+				strikes: entry.tripCount || entry.strikes || entry.cuts || STRIKES_TO_TRIP,
+				kind: entry.kind || "transient",
+				...(entry.keyId ? { keyId: entry.keyId } : {}),
+			};
+		}
+	}
+	if ((!keyId || keyId === "anon") && entry.transient && typeof entry.transient.until === "number" && entry.transient.until > now) {
+		const t = entry.transient;
+		return {
+			until: t.until,
+			reason: t.reason || "errors",
+			strikes: t.tripCount || t.strikes || t.cuts || STRIKES_TO_TRIP,
+			kind: "transient",
+		};
+	}
+	return null;
 }
 
 export function describeCooldown(name, cd, now = Date.now()) {
