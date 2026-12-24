@@ -274,6 +274,7 @@ export function serveStdio(options = {}) {
 
 	const maxLineBytes = Number.isFinite(options.maxLineBytes) && options.maxLineBytes > 0 ? options.maxLineBytes : 4 * 1024 * 1024;
 	let buffer = "";
+	let bufferBytes = 0;
 	let overflowing = false;
 	input.setEncoding?.("utf8");
 	const emitLineTooLarge = () => {
@@ -293,22 +294,27 @@ export function serveStdio(options = {}) {
 			if (nl !== -1) {
 				const part = text.slice(0, nl);
 				text = text.slice(nl + 1);
-				if (Buffer.byteLength(buffer) + Buffer.byteLength(part) > maxLineBytes) {
+				if (bufferBytes + Buffer.byteLength(part) > maxLineBytes) {
 					buffer = "";
+					bufferBytes = 0;
 					emitLineTooLarge();
 					continue;
 				}
 				const line = buffer + part;
 				buffer = "";
+				bufferBytes = 0;
 				server.handleLine(line);
 			} else {
-				if (Buffer.byteLength(buffer) + Buffer.byteLength(text) > maxLineBytes) {
+				const textBytes = Buffer.byteLength(text);
+				if (bufferBytes + textBytes > maxLineBytes) {
 					buffer = "";
+					bufferBytes = 0;
 					overflowing = true;
 					emitLineTooLarge();
 					return;
 				}
 				buffer += text;
+				bufferBytes += textBytes;
 				return;
 			}
 		}
@@ -320,6 +326,7 @@ export function serveStdio(options = {}) {
 			settled = true;
 			if (processTail && !overflowing && buffer.trim()) server.handleLine(buffer);
 			buffer = "";
+			bufferBytes = 0;
 			await server.idle();
 			resolve();
 		};

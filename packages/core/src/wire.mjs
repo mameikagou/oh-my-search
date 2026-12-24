@@ -126,7 +126,7 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 	}
 	if (name === "wscn" || name === "wscn-us") {
 		if (!Array.isArray(json?.data?.items)) throw new Error(json?.message || "Invalid WSCN response");
-		return json.data.items.map((row) => {
+		return json.data.items.filter((row) => row && typeof row === "object").map((row) => {
 			const body = cleanSnippet(row.content_text || row.content);
 			let title = cleanSnippet(row.title);
 			// 见闻有时把同一标题连续拼了两遍。
@@ -140,20 +140,25 @@ async function fetchWire({ name, url, headers, symbol }, signal) {
 	}
 	if (name === "treeofalpha") {
 		if (!Array.isArray(json)) throw new Error(json?.error || json?.message || "Invalid TreeofAlpha response");
-		return json.filter((row) => row && row.repeatOf == null && row.old !== true).map((row) => {
+		return json.filter((row) => row && typeof row === "object" && row.repeatOf == null && row.old !== true).map((row) => {
 			const title = row.title || row.body;
 			let lang = "en";
 			if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F\u3040-\u30FF]/.test(title)) lang = "other";
 			else if (HAN_RE.test(title)) lang = "zh";
+			const symbols = Array.isArray(row.symbols)
+				? row.symbols
+						.map((s) => normalizeTicker(typeof s === "object" ? s?.symbol : s).replace(/^([A-Z0-9]+)[_-]?USD[TC]?$/, "$1"))
+						.filter(Boolean)
+				: undefined;
 			return {
 				title, lang, url: row.url, time: row.time, origin: row.source,
 				ticker: row.mainStock, important: Number(row.importance) >= 5,
-				symbols: row.symbols?.map((s) => normalizeTicker(s.symbol || s).replace(/^([A-Z0-9]+)[_-]?USD[TC]?$/, "$1")),
+				symbols,
 			};
 		});
 	}
 	if (!Array.isArray(json)) throw new Error(json?.error || "Invalid Finnhub response");
-	return json.map((row) => ({ title: row.headline, url: row.url, time: row.datetime, origin: row.source, ticker: symbol }));
+	return json.filter((row) => row && typeof row === "object").map((row) => ({ title: row.headline, url: row.url, time: row.datetime, origin: row.source, ticker: symbol }));
 }
 
 function mergeWire(hits) {

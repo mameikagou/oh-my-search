@@ -202,7 +202,7 @@ function loadRateState() {
 	return readJsonFile(stateFile());
 }
 
-function tokenRateKey(token) {
+export function tokenRateKey(token) {
 	return token ? `auth:${createHash("sha256").update(token).digest("hex").slice(0, 16)}` : "anon";
 }
 
@@ -367,10 +367,24 @@ async function ghApi(apiPath, ctx) {
 		throw err;
 	}
 	const data = JSON.parse(body);
+	const payloadPrivate =
+		typeof data?.private === "boolean"
+			? data.private
+			: typeof data?.base?.repo?.private === "boolean"
+				? data.base.repo.private
+				: undefined;
+	if (payloadPrivate !== undefined && ctx.owner && ctx.repo && !ctx.alwaysPublic) {
+		recordRepoPublic(ctx.owner, ctx.repo, !payloadPrivate);
+	}
 	const etag = response.headers.get("etag");
 	if (etag) {
 		// Anonymous answers are public by definition; with a token only public user endpoints or repos confirmed public go to disk.
-		const isPublic = !ctx.token || ctx.alwaysPublic || (ctx.owner && ctx.repo && knownRepoPublic(ctx.owner, ctx.repo) === true);
+		const isPublic =
+			!ctx.token ||
+			ctx.alwaysPublic ||
+			(payloadPrivate !== undefined
+				? !payloadPrivate
+				: Boolean(ctx.owner && ctx.repo && knownRepoPublic(ctx.owner, ctx.repo) === true));
 		store.set(key, { etag, body }, { disk: Boolean(isPublic) });
 	}
 	return data;
@@ -884,7 +898,8 @@ async function fetchPull(route, ctx) {
 			ignoreNonAbort(ctx.signal, (e) => ({ comments: [], note: `(comments unavailable: ${e.message})` })),
 		),
 	);
-	if (commitCount && canAfford(ctx, 2)) {
+	const commitsAffordable = Boolean(commitCount && canAfford(ctx, 2));
+	if (commitsAffordable) {
 		const page = Math.max(1, Math.ceil(commitCount / 100));
 		const commitsPage = (n) => ghApi(`${repoBase}/pulls/${route.number}/commits?per_page=100&page=${n}`, ctx);
 		tasks.push(
@@ -938,7 +953,9 @@ async function fetchPull(route, ctx) {
 			? `## Commits ${Math.max(1, commitCount - commits.length + 1)}–${commitCount} of ${pr.commits} (GitHub's PR API lists only the first 250; newer commits are not shown)\nHead commit: \`${String(pr.head?.sha || "?").slice(0, 7)}\` · full list: ${pr.html_url}/commits\n${shown.map(line).join("\n")}`
 			: `## Latest commits (newest first, ${shown.length} of ${pr.commits})\n${shown.map(line).join("\n")}`;
 	} else if (commitCount && commits === null) {
-		commitsBlock = `## Latest commits\n(skipped: GitHub API quota low${resetLabel(ctx.authKind)})`;
+		commitsBlock = commitsAffordable
+			? "## Latest commits\n(commits unavailable)"
+			: `## Latest commits\n(skipped: GitHub API quota low${resetLabel(ctx.rateKey)})`;
 	}
 
 	const sections = [

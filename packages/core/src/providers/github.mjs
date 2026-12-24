@@ -92,6 +92,7 @@ async function fetchGithubSearch(endpoint, q, perPage, config, signal, token, so
 		method: "GET",
 		headers,
 		timeoutMs: 10000,
+		redirect: "error",
 		signal,
 	});
 	const rateLimited =
@@ -117,20 +118,22 @@ export async function searchGithub(query, opts) {
 
 	const afterDate = recencyToIsoDate(recency, opts.now);
 	const { token } = await resolveGithubToken(config);
+	signal?.throwIfAborted();
+	const isPrivate = Boolean(token);
 
 	// Scoped to a specific repo (site:github.com/owner/repo): search issues/PRs directly.
 	if (scope?.startsWith("repo:")) {
 		const parts = [trimmedQuery, scope];
 		if (afterDate) parts.push(`updated:>=${afterDate}`);
 		const issueData = await fetchGithubSearch(GH_ISSUES_URL, parts.filter(Boolean).join(" "), num, config, signal, token);
-		return { provider: "github", hits: parseGithubIssuesResponse(issueData).slice(0, num) };
+		return { provider: "github", hits: parseGithubIssuesResponse(issueData).slice(0, num), private: isPrivate };
 	}
 
 	// Scoped to a user/org with no extra keywords (site:github.com/owner): list recently updated repos only.
 	if (scope?.startsWith("user:") && !trimmedQuery) {
 		const repoQ = [scope, afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
 		const repoData = await fetchGithubSearch(GH_REPOS_URL, repoQ, num, config, signal, token, "updated");
-		return { provider: "github", hits: parseGithubReposResponse(repoData).slice(0, num) };
+		return { provider: "github", hits: parseGithubReposResponse(repoData).slice(0, num), private: isPrivate };
 	}
 
 	const repoQ = [trimmedQuery, scope || "", afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
@@ -141,6 +144,7 @@ export async function searchGithub(query, opts) {
 		fetchGithubSearch(GH_REPOS_URL, repoQ, half, config, signal, token),
 		fetchGithubSearch(GH_ISSUES_URL, issueQ, half, config, signal, token),
 	]);
+	signal?.throwIfAborted();
 
 	const repoHits = reposRes.status === "fulfilled" ? parseGithubReposResponse(reposRes.value) : [];
 	const issueHits = issuesRes.status === "fulfilled" ? parseGithubIssuesResponse(issuesRes.value) : [];
@@ -156,5 +160,5 @@ export async function searchGithub(query, opts) {
 		if (i < repoHits.length && merged.length < num) merged.push(repoHits[i]);
 		if (i < issueHits.length && merged.length < num) merged.push(issueHits[i]);
 	}
-	return { provider: "github", hits: merged.slice(0, num) };
+	return { provider: "github", hits: merged.slice(0, num), private: isPrivate };
 }
