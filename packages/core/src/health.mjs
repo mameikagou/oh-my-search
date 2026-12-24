@@ -250,3 +250,14 @@ export function formatQuotaDisableHint(name, detail) {
 	}
 	return `${name}: ${reason}, skipped for ${hrs}h; to stop retrying: oms providers disable ${name}`;
 }
+
+/** Returns a shallow copy of `config` with quota-cooled optional provider keys cleared for keyless fallback. */
+export function stripQuotaCooledKeys(config, nowMs = Date.now()) {
+	let effective = config;
+	for (const id of KEY_OPTIONAL_PROVIDERS) {
+		if (!config?.keys?.[id] || providerCooldown(id, nowMs, providerKeyId(id, config))?.kind !== "quota") continue;
+		if (effective === config) effective = { ...config, keys: { ...config.keys } };
+		effective.keys[id] = "";
+	}
+	return effective;
+}

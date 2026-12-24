@@ -4,7 +4,8 @@
 
 import { formatPageFooter } from "./content.mjs";
 import { normalizeRecency, RECENCY_ALIASES, RECENCY_VALUES, redactUrlCredentials, SORT_VALUES } from "./http.mjs";
-import { fetchPage, search } from "./index.mjs";
+import { fetchPage } from "./fetch.mjs";
+import { search } from "./search.mjs";
 
 const MAX_QUERIES = 4;
 const MAX_URLS = 5;
@@ -79,6 +80,11 @@ export const WEB_SEARCH_TOOL = {
 			includeContent: {
 				type: "boolean",
 				description: "If true, also fetch clean content for up to 3 top unique URLs.",
+			},
+			objective: {
+				type: "string",
+				maxLength: 400,
+				description: "Optional extraction goal when includeContent is true; returns only relevant passages from each fetched page.",
 			},
 			noCache: {
 				type: "boolean",
@@ -320,13 +326,20 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 	if (!successes.length) throw new ToolInputError(`web_search failed: ${failures.join(" | ")}`);
 
 	if (params.includeContent === true) {
+		const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
 		const topUrls = [...new Set(successes.flatMap((r) => (r.hits || []).map((h) => h.url)).filter(Boolean))].slice(
 			0,
 			INCLUDE_CONTENT_URLS,
 		);
 		const pages = await Promise.allSettled(
 			topUrls.map((u) =>
-				doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, noCache: params.noCache === true, signal, ...privateNetworkOpt(allowPrivateNetwork) }),
+				doFetch(u, {
+					maxChars: INCLUDE_CONTENT_CHARS,
+					...(objective ? { objective } : {}),
+					noCache: params.noCache === true,
+					signal,
+					...privateNetworkOpt(allowPrivateNetwork),
+				}),
 			),
 		);
 		signal?.throwIfAborted();
@@ -336,8 +349,9 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 			// Page with the URL that was fetched: the cache is keyed by it, not by the (unverified) redirect target.
 			const safeReqUrl = redactUrlCredentials(topUrls[idx]);
 			const safeFinalUrl = redactUrlCredentials(v.finalUrl || "");
+			const note = v.objectiveNote ? `\nNote: ${v.objectiveNote}` : "";
 			const more = v.hasMore ? `\n\n[more: fetch_content url=${safeReqUrl} offset=${v.nextOffset}]` : "";
-			sections.push(`---\n### Fetched: ${v.title}\nURL: ${safeFinalUrl} (via ${v.source})\n\n${v.content}${more}`);
+			sections.push(`---\n### Fetched: ${v.title}\nURL: ${safeFinalUrl} (via ${v.source})${note}\n\n${v.content}${more}`);
 		});
 	}
 
