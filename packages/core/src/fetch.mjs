@@ -347,7 +347,7 @@ export async function fetchPage(url, options = {}) {
 	// 先校验再读共享缓存，以免 MCP 读到 CLI 缓存的内网页面。新闻链接的目标和各次重定向也必须是公网地址。
 	const allowPrivateNetwork = !googleNews && options.allowPrivateNetwork !== false;
 	if (!allowPrivateNetwork) await assertPublicUrl(original, lookupOpt);
-	const href = googleNews ? await resolveGoogleNews(original, { store, bypassRead, signal }) : original;
+	const href = googleNews ? await resolveGoogleNews(original, { store, bypassRead, signal, lookup: options.lookup }) : original;
 	if (googleNews && mode === "auto" && href === original) {
 		throw new Error("Could not resolve the publisher URL for this Google News article");
 	}
@@ -433,10 +433,21 @@ export async function fetchPage(url, options = {}) {
 		(offset + maxChars > cachedEntry.value.content.length || localObjective) &&
 		cachedEntry.value.content.length < FETCH_CAP_MAX
 	) {
+		const held = cachedEntry.value.content.length;
+		const want = fetchCapFor(Math.max((cachedEntry.value.upstreamTotalChars || 0) + 100, offset + maxChars + 1000, held * 2));
+		let expandedRaw = null;
 		try {
-			const held = cachedEntry.value.content.length;
-			const want = fetchCapFor(Math.max((cachedEntry.value.upstreamTotalChars || 0) + 100, offset + maxChars + 1000, held * 2));
-			const expanded = toDocument(await runFetchStep("keenable", href, { config, fetchCap: want, signal }));
+			expandedRaw = await runFetchStep("keenable", href, { config, fetchCap: want, signal });
+		} catch (err) {
+			if (signal?.aborted) throw err;
+			// transient failure: keep the cached prefix
+		}
+		if (expandedRaw) {
+			const expanded = toDocument(expandedRaw);
+			if (!allowPrivateNetwork && expanded.finalUrl && expanded.finalUrl !== href) {
+				await assertPublicUrl(expanded.finalUrl, lookupOpt);
+			}
+			recordProviderSuccess("keenable", Date.now(), providerKeyId("keenable", config));
 			if (expanded.content.length > held) {
 				await remember(expanded);
 				cachedEntry = null;
@@ -450,9 +461,6 @@ export async function fetchPage(url, options = {}) {
 				store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !(await isPrivateDoc(exhausted)), ttlMs: left });
 			}
 			cachedEntry = { ...cachedEntry, value: exhausted };
-		} catch (err) {
-			if (signal?.aborted) throw err;
-			// transient failure: keep the cached prefix
 		}
 	}
 

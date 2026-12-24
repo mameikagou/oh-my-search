@@ -306,17 +306,27 @@ export async function fetchText(url, options = {}) {
 const MAX_REDIRECTS = 8;
 
 /** fetchText that re-checks every redirect hop against the private-network guard (manual redirects). */
-export async function fetchTextGuarded(href, init, allowPrivateNetwork = false, { lookup } = {}) {
+export async function fetchTextGuarded(href, init = {}, allowPrivateNetwork = false, { lookup } = {}) {
 	if (allowPrivateNetwork) return fetchText(href, { ...init, redirect: "follow" });
+	const { maxBytes = DEFAULT_MAX_BYTES, timeoutMs = 15000, signal, ...fetchInit } = init;
 	const lookupOpt = lookup ? { lookup } : undefined;
+	const deadline = Date.now() + timeoutMs;
 	let current = await assertPublicUrl(href, lookupOpt);
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-		const res = await fetchText(current, { ...init, redirect: "manual" });
-		const location = res.response.headers.get("location");
-		if (![301, 302, 303, 307, 308].includes(res.response.status) || !location) {
+		signal?.throwIfAborted();
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) throw new Error(`fetch timeout after ${timeoutMs}ms`);
+		const mergedSignal = signal
+			? AbortSignal.any([signal, AbortSignal.timeout(remaining)])
+			: AbortSignal.timeout(remaining);
+		const response = await fetch(current, { ...fetchInit, redirect: "manual", signal: mergedSignal });
+		const location = response.headers.get("location");
+		if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
+			const { text: body, truncated } = await readBodyLimitedWithMeta(response, maxBytes);
 			// Response.url is empty for manual fetches; keep the URL we actually ended on.
-			return { ...res, finalUrl: current };
+			return { response, body, truncated, finalUrl: current };
 		}
+		await response.body?.cancel?.().catch(() => {});
 		if (hop === MAX_REDIRECTS) break;
 		current = await assertPublicUrl(new URL(location, current).href, lookupOpt);
 	}

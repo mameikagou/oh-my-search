@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.3-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.9-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 个数据源">
@@ -53,8 +53,8 @@
 
 - **零第三方依赖，零安装心智** — 纯 Node.js（`>= 20`）ESM，`git clone` 下来不跑 `npm install` 就能直接执行。
 - **CLI 与 MCP 彻底解耦** — 拆分为 [`@oh-my-search/core`](packages/core)、[`@oh-my-search/cli`](packages/cli)、[`@oh-my-search/mcp`](packages/mcp) 三个独立 workspace 包。CLI 不引入任何 MCP 代码，MCP 不掺杂任何终端外壳。
-- **多源并发共识 + 垂直站直连** — 通用搜索并行并发 `Exa`、`Keenable`、`Parallel`、`DDG` 做共识融合、时效分桶与低信噪比搬运站降权；命中 `site:` 自动直连 `GitHub`、`Hacker News`、`arXiv`、`Wikipedia`、`V2EX` 原生 API。
-- **专为 AI Agent 打磨的网页抓取** — 原生结构化读取 GitHub 仓库/目录树/Issue/PR/Release/源码文件（支持 `#L10-L40` 行段与 `ETag 304` 零配额命中）及 X/Twitter 推文（`FxTwitter`）；通用网页自动走 `local → keenable → parallel → jina` 级联提取干净 Markdown；10 分钟整页缓存支持诚实 `--offset` 分页，并内置**零依赖本地 BM25 `--objective` 精准片段抽取**（中英文均支持）。
+- **多源并发共识 + 垂直站直连** — 通用搜索并行并发 `Exa`、`Keenable`、`Parallel`、`AnySearch`、`DDG` 做共识融合、时效分桶与低信噪比搬运站降权；命中 `site:` 自动直连 `GitHub`、`Hacker News`、`arXiv`、`Wikipedia`、`V2EX` 原生 API。
+- **专为 AI Agent 打磨的网页抓取** — 原生结构化读取 GitHub 仓库/目录树/Issue/PR/Release/源码文件（支持 `#L10-L40` 行段与 `ETag 304` 零配额命中）及 X/Twitter 推文（`FxTwitter`）；通用网页自动走 `local → keenable → parallel → anysearch → jina` 级联提取干净 Markdown；10 分钟整页缓存支持诚实 `--offset` 分页，并内置**零依赖本地 BM25 `--objective` 精准片段抽取**（中英文均支持）。
 - **对终端与 Agent 参数天然宽容** — 查询里直接带 `--dangerously-skip-permissions`、报错码、`-site:csdn.net` 都不会把 CLI 参数解析搞炸。
 
 ---
@@ -129,7 +129,7 @@ oms update --check
 
 ## MCP Server
 
-`@oh-my-search/mcp` 是完全独立、零依赖的 Stdio MCP Server（标准 NDJSON JSON-RPC 2.0），暴露 `web_search` 与 `fetch_content` 两个工具，支持 `notifications/cancelled` 请求取消与 `--tools search,fetch` 过滤。
+`@oh-my-search/mcp` 是完全独立、零依赖的 Stdio MCP Server（标准 NDJSON JSON-RPC 2.0），暴露 `web_search`（支持 `includeContent` 搭配 `objective` 摘要抽取）与 `fetch_content` 两个工具，支持 `notifications/cancelled` 请求取消与 `--tools search,fetch` 过滤。
 
 MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSRF 防护）；如需抓取内网页面，显式配置 `OMS_ALLOW_PRIVATE_NETWORK=1` 放行。
 
@@ -204,7 +204,7 @@ MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSR
 | **可选免费额度 BYOK** | `anysearch`（1千次/天）、`exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 可选配免费 Key，解除匿名限流并显著提升召回与稳定性 |
 | **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_ENDPOINT`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
 
-普通搜索默认在首批结果少于 5 条，或有结果的来源少于 2 个时，才调用已启用的 `tavily`、`baidu`、`deepseek`。其他可用来源不足 2 个时，所有已启用的来源一起查询。配置 `"fallbackProviders": []` 可让它们每次都参与，也可以指定留到第二批查询的来源。
+普通搜索默认在首批结果少于 5 条，或有结果的来源少于 2 个时，才调用已启用的 `tavily`、`baidu`、`deepseek`。未显式覆盖 `fallbackProviders` 时，已配 Key 的 `exa` 在无时间窗中文查询或月度预算高消耗状态下，且仍有至少 2 个其他通用来源可用时，也会暂留第二批调用。其他可用来源不足 2 个时，所有已启用的来源一起查询。配置 `"fallbackProviders": []` 可让它们每次都参与，也可以指定留到第二批查询的来源。
 
 ---
 

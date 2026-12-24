@@ -205,6 +205,7 @@ export const PROVIDER_CATALOG = [
 		aliases: ["kn", "keenable"],
 		defaultGroup: "general",
 		requiresToken: false,
+		recommendKey: false,
 		supportsSearch: true,
 		supportsFetch: true,
 		envVar: "KEENABLE_API_KEY",
@@ -596,6 +597,7 @@ export function getProviderStatuses(config = loadConfig(), { getCooldown, now = 
 			freeQuota: p.freeQuota,
 			quota: p.quota,
 			paid: Boolean(p.paid),
+			...(p.recommendKey === false ? { recommendKey: false } : {}),
 			signupUrl: p.signupUrl,
 			note: p.note,
 		};

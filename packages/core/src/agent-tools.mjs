@@ -217,7 +217,7 @@ export function formatDateTag(h, now = Date.now()) {
 	if (h?.publisherHost) parts.push(h.publisherHost);
 	if (h?.publishedAt) parts.push(compact(h.publishedAt));
 	if (h?.updatedAt && h.updatedAt !== h.publishedAt) parts.push(`updated ${compact(h.updatedAt)}`);
-	if (!parts.length && h?.crawledAt) {
+	if (!h?.publishedAt && !h?.updatedAt && h?.crawledAt) {
 		const crawled = formatCrawledTag(h.crawledAt, now);
 		if (crawled) parts.push(crawled);
 	}
@@ -325,16 +325,20 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 	});
 	if (!successes.length) throw new ToolInputError(`web_search failed: ${failures.join(" | ")}`);
 
+	const searchBlock = clampOutput(sections.join("\n\n"), MAX_SEARCH_OUTPUT_CHARS);
 	if (params.includeContent === true) {
 		const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
 		const topUrls = [...new Set(successes.flatMap((r) => (r.hits || []).map((h) => h.url)).filter(Boolean))].slice(
 			0,
 			INCLUDE_CONTENT_URLS,
 		);
+		const perPageCap = topUrls.length
+			? Math.max(500, Math.min(INCLUDE_CONTENT_CHARS, Math.floor((MULTI_URL_BUDGET - searchBlock.length - 900) / topUrls.length)))
+			: INCLUDE_CONTENT_CHARS;
 		const pages = await Promise.allSettled(
 			topUrls.map((u) =>
 				doFetch(u, {
-					maxChars: INCLUDE_CONTENT_CHARS,
+					maxChars: perPageCap,
 					...(objective ? { objective } : {}),
 					noCache: params.noCache === true,
 					signal,
@@ -343,20 +347,42 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {},
 			),
 		);
 		signal?.throwIfAborted();
+		const outSections = [searchBlock];
 		pages.forEach((p, idx) => {
-			if (p.status !== "fulfilled") return;
+			const safeReqUrl = redactUrlCredentials(topUrls[idx]);
+			if (p.status !== "fulfilled") {
+				const reason = p.reason instanceof Error ? p.reason.message : String(p.reason);
+				outSections.push(`---\n### Fetch failed: ${safeReqUrl}\nError: ${redactUrlCredentials(reason)}`);
+				return;
+			}
 			const v = p.value;
 			// Page with the URL that was fetched: the cache is keyed by it, not by the (unverified) redirect target.
-			const safeReqUrl = redactUrlCredentials(topUrls[idx]);
 			const safeFinalUrl = redactUrlCredentials(v.finalUrl || "");
-			const note = v.objectiveNote ? `\nNote: ${v.objectiveNote}` : "";
-			const more = v.hasMore ? `\n\n[more: fetch_content url=${safeReqUrl} offset=${v.nextOffset}]` : "";
-			sections.push(`---\n### Fetched: ${v.title}\nURL: ${safeFinalUrl} (via ${v.source})${note}\n\n${v.content}${more}`);
+			const meta = [];
+			if (v.warnings?.length) meta.push(`_Warning: ${v.warnings.join(" | ")}_`);
+			if (v.objectiveNote) meta.push(`Note: ${v.objectiveNote}`);
+			const metaBlock = meta.length ? `\n${meta.join("\n")}` : "";
+			const tail = [];
+			if (v.hasMore) tail.push(`[more: fetch_content url=${safeReqUrl} offset=${v.nextOffset}]`);
+			if (v.objectiveSource === "local-bm25" || (v.upstreamTruncated && !v.hasMore)) {
+				const footer = formatPageFooter(v, { style: "tool" });
+				if (footer) tail.push(footer);
+			} else if (v.upstreamTruncated && v.hasMore) {
+				tail.push("_Source text was truncated upstream._");
+			}
+			const tailBlock = tail.length ? `\n\n${tail.join("\n")}` : "";
+			outSections.push(`---\n### Fetched: ${v.title}\nURL: ${safeFinalUrl} (via ${v.source})${metaBlock}\n\n${v.content}${tailBlock}`);
 		});
+		return {
+			text: clampOutput(outSections.join("\n\n"), MULTI_URL_BUDGET),
+			details: {
+				queries: successes.map((r) => ({ query: r.query, providers: r.providers, hitCount: r.hits.length, errors: r.errors })),
+			},
+		};
 	}
 
 	return {
-		text: clampOutput(sections.join("\n\n"), MAX_SEARCH_OUTPUT_CHARS),
+		text: searchBlock,
 		details: {
 			queries: successes.map((r) => ({ query: r.query, providers: r.providers, hitCount: r.hits.length, errors: r.errors })),
 		},

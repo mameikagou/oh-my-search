@@ -1,6 +1,6 @@
 import path from "node:path";
 import { getCacheDir } from "../config.mjs";
-import { HAN_RE, matchesDomain } from "../query.mjs";
+import { HAN_RE, urlMatchesTargetDomains } from "../query.mjs";
 import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	appendExcludeSites,
@@ -115,20 +115,7 @@ export function extractAnysearchDate(item) {
 
 export function filterAnysearchByDomains(hits, domains) {
 	if (!domains?.length) return hits;
-	// matchesDomain is punycode-aware: `site:例え.jp` and a result on xn--r8jz45g.jp match either way round.
-	const wantsX = domains.some((d) => matchesDomain("x.com", d) || matchesDomain("twitter.com", d));
-	return hits.filter((h) => {
-		try {
-			const host = new URL(h.url).hostname.toLowerCase().replace(/^www\./, "");
-			if (domains.some((d) => matchesDomain(host, d))) return true;
-			if (wantsX && (host === "x.latent.space" || host === "xcancel.com" || /^nitter\.[a-z0-9.-]+$/i.test(host))) {
-				return true;
-			}
-			return false;
-		} catch {
-			return false;
-		}
-	});
+	return hits.filter((h) => urlMatchesTargetDomains(h.url, domains));
 }
 
 export function parseAnysearchSearchResponse(parsed, { maxSnippet = 600 } = {}) {
