@@ -62,7 +62,7 @@ export function summarizeUsage(config, now = Date.now()) {
 		const sumFrom = (fromDay) => {
 			let total = 0;
 			for (const day of dayKeys) {
-				if (day < fromDay) continue;
+				if (day < fromDay || day > today) continue;
 				const slot = days[day]?.[slotKey];
 				if (slot) total += unit === "usd" ? slot.usd || 0 : slot.req || 0;
 			}
@@ -72,7 +72,7 @@ export function summarizeUsage(config, now = Date.now()) {
 		if (!quota && !used30) continue;
 		const periodStart = quota?.period === "day" ? today : monthStart;
 		const used = sumFrom(periodStart);
-		const firstSeen = dayKeys.find((day) => day >= periodStart && days[day]?.[slotKey]);
+		const firstSeen = dayKeys.find((day) => day >= periodStart && day <= today && days[day]?.[slotKey]);
 		const observedDays = firstSeen ? Math.round((Date.parse(today) - Date.parse(firstSeen)) / DAY_MS) + 1 : 0;
 		const perDay = observedDays >= MIN_PROJECTION_DAYS ? used / observedDays : null;
 		rows.push({

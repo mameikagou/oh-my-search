@@ -12,7 +12,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.3-2563eb?style=flat-square" alt="version"></a>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.5.9-2563eb?style=flat-square" alt="version"></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
   <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
   <img src="https://img.shields.io/badge/providers-17-6366f1?style=flat-square" alt="17 providers">
@@ -53,8 +53,8 @@
 
 - **Zero dependencies, zero install friction** — pure Node.js (`>= 20`) ESM. Works straight from `git clone` with no `node_modules` required.
 - **Cleanly decoupled surfaces** — [`@oh-my-search/core`](packages/core), [`@oh-my-search/cli`](packages/cli), and [`@oh-my-search/mcp`](packages/mcp) are isolated workspace packages. CLI never imports MCP code; MCP never drags in CLI chrome.
-- **Multi-source consensus + vertical fast-paths** — races free general engines (`Exa`, `Keenable`, `Parallel`, `DDG`) with quorum merging, recency bucketing, and low-SNR host demotion; auto-routes `site:` queries directly to native APIs (`GitHub`, `Hacker News`, `arXiv`, `Wikipedia`, `V2EX`).
-- **Agent-grade page fetching** — structured native reads for GitHub Repos/Trees/Issues/PRs/Releases/Blobs (with `#L10-L40` line slices & `ETag 304` zero-quota caching) and X/Twitter posts (`FxTwitter`), clean Markdown cascade (`local → keenable → parallel → jina`), honest `--offset` pagination from a 10-minute full-doc cache, and **local zero-dependency BM25 `--objective` extraction** on any page.
+- **Multi-source consensus + vertical fast-paths** — races free general engines (`Exa`, `Keenable`, `Parallel`, `AnySearch`, `DDG`) with quorum merging, recency bucketing, and low-SNR host demotion; auto-routes `site:` queries directly to native APIs (`GitHub`, `Hacker News`, `arXiv`, `Wikipedia`, `V2EX`).
+- **Agent-grade page fetching** — structured native reads for GitHub Repos/Trees/Issues/PRs/Releases/Blobs (with `#L10-L40` line slices & `ETag 304` zero-quota caching) and X/Twitter posts (`FxTwitter`), clean Markdown cascade (`local → keenable → parallel → anysearch → jina`), honest `--offset` pagination from a 10-minute full-doc cache, and **local zero-dependency BM25 `--objective` extraction** on any page.
 - **Shell-safe for coding agents** — searches with raw CLI flags (`--dangerously-skip-permissions`), error codes, and `-site:csdn.net` work unquoted without breaking option parsing.
 
 ---
@@ -129,7 +129,7 @@ For breaking news, use `--news` with `-r 1h`, `-r 6h` or `-r 12h` to require an 
 
 ## MCP Server
 
-`@oh-my-search/mcp` is a standalone, zero-dependency Stdio MCP server (`JSON-RPC 2.0` over NDJSON) exposing `web_search` and `fetch_content` with cancellation (`notifications/cancelled`) and optional `--tools search,fetch` filtering.
+`@oh-my-search/mcp` is a standalone, zero-dependency Stdio MCP server (`JSON-RPC 2.0` over NDJSON) exposing `web_search` (including optional `includeContent` with `objective` excerpts) and `fetch_content` with cancellation (`notifications/cancelled`) and optional `--tools search,fetch` filtering.
 
 Private-network URLs (`localhost`, LAN, cloud metadata) are refused by `fetch_content` in MCP mode by default; set `OMS_ALLOW_PRIVATE_NETWORK=1` if you intentionally want MCP clients to read internal hosts.
 
@@ -204,7 +204,7 @@ Run `oms providers` to inspect the 17 search and fetch providers. `oms help conf
 | **Optional Free-Tier BYOK** | `anysearch` (1k/day), `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Optional free keys lift anonymous caps and boost recall |
 | **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_ENDPOINT`; `deepseek` (paid ¥5/1k) stays opt-in only |
 
-Regular searches reserve `tavily`, `baidu` and `deepseek` for cases where the first group produces fewer than five results or fewer than two sources answer. When fewer than two other sources are available, all enabled sources run together. Set `"fallbackProviders": []` to run them together on every regular search, or list the IDs to hold back.
+Regular searches reserve `tavily`, `baidu` and `deepseek` for cases where the first group produces fewer than five results or fewer than two sources answer. When keyed `exa` is in the default pool and `fallbackProviders` is unset, non-recency Chinese queries and high monthly Exa budget burn also hold `exa` in the second tier when at least two other general sources are active. When fewer than two other sources are available, all enabled sources run together. Set `"fallbackProviders": []` to run them together on every regular search, or list the IDs to hold back.
 
 ---
 

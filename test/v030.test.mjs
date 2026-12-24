@@ -74,14 +74,14 @@ test("search args: unknown dash tokens are query text, known flags still parse",
 	const r = parseArgs(["claude", "--dangerously-skip-permissions", "-site:csdn.net", "--agent", "4x", "-n", "5", "--json"], SEARCH_SPEC);
 	assert.equal(r.error, null);
 	assert.deepEqual(r.pos, ["claude", "--dangerously-skip-permissions", "-site:csdn.net", "--agent", "4x"]);
-	assert.equal(r.flags["-n"], "5");
+	assert.equal(r.flags["--num"], "5");
 	assert.equal(r.flags["--json"], true);
 });
 
 test("search args: -n only consumes integers; -h/-v only as the sole argument; -- forces query text", () => {
 	const a = parseArgs(["grep", "-n", "含义"], SEARCH_SPEC);
 	assert.deepEqual(a.pos, ["grep", "-n", "含义"]);
-	assert.equal(a.flags["-n"], undefined);
+	assert.equal(a.flags["--num"], undefined);
 
 	const b = parseArgs(["ls", "-h", "meaning"], SEARCH_SPEC);
 	assert.equal(b.help, false);

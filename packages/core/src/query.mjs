@@ -122,7 +122,7 @@ export function buildKeywordQuery(parsed, { skipHosts = [], hostFallback = true 
 	}
 	const joined = [...extra, base].filter(Boolean).join(" ").trim();
 	if (joined || !hostFallback) return joined;
-	if (parsed?.domains?.length && parsed?.inlineSites?.length) return parsed.domains.join(" ");
+	if (parsed?.domains?.length) return parsed.domains.join(" ");
 	// If the entire query was `-site:...` exclusion operators with no search words, never echo them back as keywords.
 	if (parsed?.inlineExcludes?.length || parsed?.excludePathFilters?.length) return "";
 	return String(parsed?.rawQuery || "").trim();

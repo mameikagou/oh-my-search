@@ -46,7 +46,9 @@ export function decodeHtmlEntities(input) {
 		if (body[0] === "#") {
 			const hex = body[1] === "x" || body[1] === "X";
 			const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
-			return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+			return Number.isFinite(code) && code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff)
+				? String.fromCodePoint(code)
+				: match;
 		}
 		if (Object.hasOwn(NAMED_ENTITIES, body)) return NAMED_ENTITIES[body];
 		const lower = body.toLowerCase();
@@ -827,7 +829,13 @@ export function htmlToMarkdown(html, url) {
 	const codeBlocks = [];
 	chunk = replaceElements(chunk, "pre", (inner) => {
 		const code = preText(inner);
-		codeBlocks.push(code ? `\n\n\`\`\`\n${code}\n\`\`\`\n\n` : "");
+		if (!code) {
+			codeBlocks.push("");
+		} else {
+			const runs = code.match(/`+/g);
+			const fence = "`".repeat(Math.max(3, ...(runs ? runs.map((r) => r.length + 1) : [3])));
+			codeBlocks.push(`\n\n${fence}\n${code}\n${fence}\n\n`);
+		}
 		return `\uE000${codeBlocks.length - 1}\uE001`;
 	});
 

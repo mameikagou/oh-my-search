@@ -9,7 +9,7 @@ import {
 	recencyHint,
 	recencyToIsoTimestamp,
 } from "../http.mjs";
-import { HAN_RE, matchesDomain, stripBooleanOperators } from "../query.mjs";
+import { HAN_RE, stripBooleanOperators, urlMatchesTargetDomains } from "../query.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp?tools=web_search_exa";
 const EXA_REST_SEARCH_URL = "https://api.exa.ai/search";
@@ -136,20 +136,7 @@ export function parseExaMcpBody(rawBody) {
 
 export function filterExaByDomains(hits, domains) {
 	if (!domains?.length) return hits;
-	// matchesDomain is punycode-aware: `site:例え.jp` and a result on xn--r8jz45g.jp match either way round.
-	const wantsX = domains.some((d) => matchesDomain("x.com", d) || matchesDomain("twitter.com", d));
-	return hits.filter((h) => {
-		try {
-			const host = new URL(h.url).hostname.toLowerCase().replace(/^www\./, "");
-			if (domains.some((d) => matchesDomain(host, d))) return true;
-			if (wantsX && (host === "x.latent.space" || host === "xcancel.com" || /^nitter\.[a-z0-9.-]+$/i.test(host))) {
-				return true;
-			}
-			return false;
-		} catch {
-			return false;
-		}
-	});
+	return hits.filter((h) => urlMatchesTargetDomains(h.url, domains));
 }
 
 async function searchExaRest(query, opts) {

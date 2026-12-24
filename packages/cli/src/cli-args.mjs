@@ -10,12 +10,12 @@ import core from "./core.mjs";
 
 export const SEARCH_SPEC = {
 	lenient: true,
-	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--sort", "--max-snippet"],
+	valueFlags: ["--num", "--provider", "--domain", "--exclude-domain", "--recency", "--sort", "--max-snippet"],
 	boolFlags: ["--json", "--no-cache", "--news"],
-	integerFlags: ["-n", "--num", "--max-snippet"],
+	integerFlags: ["--num", "--max-snippet"],
 	listFlags: ["--domain", "--exclude-domain"],
-	// Keep command examples like `mkdir -p foo` and `grep -r foo` as query text; let search validate window-like values.
-	shortAliases: { "-p": "--provider", "-r": "--recency" },
+	// Keep command examples like `mkdir -p foo`, `grep -r foo` and `grep -n 含义` as query text; let search validate window-like values.
+	shortAliases: { "-n": "--num", "-p": "--provider", "-r": "--recency" },
 };
 
 export const WIRE_SPEC = {
@@ -36,6 +36,7 @@ export const FETCH_SPEC = {
 };
 
 const DEFAULT_ACCEPT = {
+	"--num": (v) => /^\d+$/.test(v),
 	"--recency": (v) => core.RECENCY_VALUES.includes(v.toLowerCase()) || /^\d+[hdwmy]$/i.test(v),
 };
 

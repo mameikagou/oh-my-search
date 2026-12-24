@@ -7,9 +7,9 @@ const WHEN = { day: "1d", week: "7d", month: "30d", year: "365d" };
 export const GOOGLE_NEWS_ARTICLE = /^https:\/\/news\.google\.com\/(?:rss\/)?(?:articles|read)\/[\w-]+\/?(?:[?#]|$)/;
 
 // Google 的跳转页把同一篇文章的 ID、时间和签名放在同一个标签上。
-async function decodeArticle(href, signal) {
+async function decodeArticle(href, signal, lookupOpt) {
 	const headers = { "user-agent": USER_AGENT };
-	const page = await fetchTextGuarded(href, { headers, signal });
+	const page = await fetchTextGuarded(href, { headers, signal }, false, lookupOpt);
 	if (!page.response.ok) return;
 	for (const [, , raw] of page.body.matchAll(startTagRe("div|c-wiz"))) {
 		if (!raw.includes("data-n-a-sg")) continue;
@@ -34,15 +34,16 @@ async function decodeArticle(href, signal) {
 	}
 }
 
-export async function resolveGoogleNews(href, { store, bypassRead, signal }) {
+export async function resolveGoogleNews(href, { store, bypassRead, signal, lookup }) {
+	const lookupOpt = lookup ? { lookup } : undefined;
 	const key = `gnews:${href}`;
 	const cached = bypassRead ? null : store.get(key);
 	try {
 		signal?.throwIfAborted();
 		const timeout = AbortSignal.timeout(4000);
-		const target = cached ? cached.value : await decodeArticle(href, signal ? AbortSignal.any([signal, timeout]) : timeout);
+		const target = cached ? cached.value : await decodeArticle(href, signal ? AbortSignal.any([signal, timeout]) : timeout, lookupOpt);
 		if (!target) return href;
-		const url = await assertPublicUrl(target);
+		const url = await assertPublicUrl(target, lookupOpt);
 		if (new URL(url).hostname === "news.google.com") return href;
 		if (!cached) store.set(key, url);
 		return url;

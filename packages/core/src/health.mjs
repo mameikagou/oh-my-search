@@ -50,7 +50,12 @@ export function classifyProviderFailureDetail(err) {
 	if (err?.targetError) return null;
 	const msg = String(err?.message || err || "");
 	const statusMatch = msg.match(/\bHTTP (\d{3})\b/);
-	const status = statusMatch ? Number(statusMatch[1]) : 0;
+	const errStatus = Number(err?.status);
+	const status = statusMatch
+		? Number(statusMatch[1])
+		: Number.isInteger(errStatus) && errStatus >= 100 && errStatus <= 599
+			? errStatus
+			: 0;
 
 	if (status === 402) {
 		return { kind: "quota", reason: "HTTP 402 out of credits", cooldownMs: QUOTA_COOLDOWN_MS };

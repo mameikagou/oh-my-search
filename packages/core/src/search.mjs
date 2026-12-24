@@ -391,7 +391,7 @@ export async function search(query, options = {}) {
 			const providerQuery = VERTICAL_PROVIDERS.has(name)
 				? buildKeywordQuery(parsedQuery, { skipHosts: name === "github" ? ["github.com"] : [], hostFallback: false })
 				: keywordQuery;
-			const sourceNum = multiSource && TEN_RESULT_TIER_PROVIDERS.has(name) ? Math.min(perSource, 10) : perSource;
+			const sourceNum = TEN_RESULT_TIER_PROVIDERS.has(name) && (multiSource || num <= 10) ? Math.min(perSource, 10) : perSource;
 			const startedAt = Date.now();
 			try {
 				const res = await SEARCH_RUNNERS[name](providerQuery, {

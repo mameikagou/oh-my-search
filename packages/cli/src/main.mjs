@@ -190,7 +190,7 @@ function printConfigHelp() {
 		`${NAME} configuration (all optional; ${NAME} works with no keys)`,
 		``,
 		`Config file: ${getConfigPath()}  (override path with OMS_CONFIG)`,
-		`  JSON object of the config keys below, e.g. { "keenableApiKey": "..." }. Env vars win over the file.`,
+		`  JSON object of the config keys below, e.g. { "parallelApiKey": "..." }. Env vars win over the file.`,
 		``,
 		`Provider keys (env var / config key — quota — signup):`,
 	];
@@ -318,7 +318,15 @@ async function cmdSearch(argv) {
 	for (const n of parsed.notices) console.error(`[note] ${n}`);
 
 	const query = pos.join(" ").trim();
-	const num = flags["-n"] ?? flags["--num"];
+	let num;
+	if (flags["--num"] !== undefined) {
+		const rawNum = flags["--num"];
+		const parsedNum = Number(rawNum);
+		if (!Number.isInteger(parsedNum) || parsedNum < 1 || parsedNum > 20) {
+			usageError(`Invalid --num "${rawNum}" (use 1–20)`);
+		}
+		num = parsedNum;
+	}
 	const maxSnippet = Math.max(100, Math.min(2000, Number(flags["--max-snippet"] ?? 600) || 600));
 	let recency;
 	if (flags["--recency"] !== undefined) {
@@ -335,7 +343,7 @@ async function cmdSearch(argv) {
 	try {
 		result = await search(query, {
 			provider: flags["--provider"] || "auto",
-			num: num ? Number(num) : undefined,
+			num,
 			domains: splitList(flags["--domain"]),
 			excludeDomains: splitList(flags["--exclude-domain"]),
 			recency,
@@ -517,7 +525,9 @@ function cmdProviders(argv) {
 		console.log(`  ${KEY_COOLDOWN_HINT}`);
 	}
 
-	const upgradeable = rows.filter((r) => !r.paid && !r.disabled && r.signupUrl && !config.keys?.[r.id] && !r.status.includes("configured"));
+	const upgradeable = rows.filter(
+		(r) => !r.paid && !r.disabled && r.recommendKey !== false && r.signupUrl && !config.keys?.[r.id] && !r.status.includes("configured"),
+	);
 	if (upgradeable.length) {
 		console.log("\nOptional free-tier API keys (set env var or add to config file):");
 		for (const r of upgradeable) {
@@ -635,6 +645,22 @@ export async function cmdUpdate(argv, deps = {}) {
 	}
 }
 
+function wantsJsonOutput(args) {
+	let json = false;
+	for (const raw of args) {
+		const arg = String(raw);
+		if (arg === "--") break;
+		if (arg === "--json") {
+			json = true;
+		} else if (arg.startsWith("--json=")) {
+			const val = arg.slice(7).toLowerCase();
+			if (val === "true" || val === "1" || val === "yes") json = true;
+			else if (val === "false" || val === "0" || val === "no") json = false;
+		}
+	}
+	return json;
+}
+
 /** Run the CLI. `scriptPath` is the bin file (used to spawn the detached update checker). */
 export async function main(argv, { scriptPath } = {}) {
 	const [cmd, ...rest] = argv;
@@ -643,7 +669,7 @@ export async function main(argv, { scriptPath } = {}) {
 		return;
 	}
 
-	const wantsJson = rest.includes("--json");
+	const wantsJson = wantsJsonOutput(rest);
 	try {
 		if (!cmd || cmd === "-h" || cmd === "--help") {
 			printMainHelp();

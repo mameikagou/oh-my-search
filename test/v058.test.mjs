@@ -474,8 +474,9 @@ test("Keenable quota copy reflects keyless 1,000 req/h/IP and removes outdated 1
 // 5. Core split (search.mjs / fetch.mjs / health.mjs / facade index.mjs)
 // ---------------------------------------------------------------------------
 
-test("index.mjs facade re-exports split search.mjs and fetch.mjs identically with version 0.5.8", () => {
-	assert.equal(CORE_VERSION, "0.5.8");
+test("index.mjs facade re-exports split search.mjs and fetch.mjs identically with core package version", () => {
+	const corePkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "packages/core/package.json"), "utf8"));
+	assert.equal(CORE_VERSION, corePkg.version);
 	assert.equal(search, searchMod.search);
 	assert.equal(postprocessHits, searchMod.postprocessHits);
 	assert.equal(resolveProviderList, searchMod.resolveProviderList);
