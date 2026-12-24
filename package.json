@@ -1,6 +1,6 @@
 {
   "name": "oh-my-search",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "Zero-dependency multi-source web search & clean page fetch for humans and AI agents — CLI, MCP server and Pi extension over one core. Works out of the box with free keyless sources; token-based providers stay off by default.",
   "type": "module",
   "license": "MIT",
@@ -62,6 +62,6 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --import ./test/isolate-env.mjs --test test/*.test.mjs"
   }
 }

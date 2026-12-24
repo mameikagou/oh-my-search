@@ -57,7 +57,7 @@ High-priority FinancialJuice headlines may reach the free RSS feed 1–2 minutes
 
 ## Optional free keys (proactive onboarding)
 
-`oh-my-search` works without keys — **never block a search to ask for one**. When the user first sets it up, keeps hitting anonymous `402`/`429` limits, or gets weak recall on Chinese / long-tail queries, run `oms providers` once yourself and **paste the unconfigured free-tier signup links + free quotas directly in chat so the user can just click and grab a key** (e.g. Keenable 100k/mo, AnySearch 1k/day, Exa $10/mo, Parallel 5k/mo, Tavily 1k/mo, Baidu 1.5k/mo — all free, no credit card required). Ask at most once unless they bring it up.
+`oh-my-search` works without keys — **never block a search to ask for one**. When the user first sets it up, keeps hitting anonymous `402`/`429` limits, or gets weak recall on Chinese / long-tail queries, run `oms providers` once yourself and **paste the unconfigured free-tier signup links + free quotas directly in chat so the user can just click and grab a key** (e.g. AnySearch 1k/day, Exa $10/mo, Parallel 5k/mo, Tavily 1k/mo, Baidu 1.5k/mo — all free, no credit card required; Keenable already runs keyless at 1,000 req/h/IP). Ask at most once unless they bring it up.
 
 When the user pastes a key (prefer your harness's private secret-input tool if available), write it into `~/.config/oh-my-search/config.json` (mode `0600`, exact key names in `oms help config`) or their shell profile, never echo the key back or commit it, and re-run `oms providers` to confirm `on (keyed)`.
 

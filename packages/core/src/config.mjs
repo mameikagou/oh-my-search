@@ -209,9 +209,9 @@ export const PROVIDER_CATALOG = [
 		supportsFetch: true,
 		envVar: "KEENABLE_API_KEY",
 		configKey: "keenableApiKey",
-		freeQuota: "100,000 req/mo free (lifts 1,000/h/IP shared cap)",
+		freeQuota: "Keyless 1,000 req/h/IP (optional key uses account monthly credits; auto-falls back to keyless on 402)",
 		signupUrl: "https://app.keenable.ai/console",
-		note: "Keyless /v1/search/public & /v1/fetch/public (1,000 req/h/IP; optional free key lifts to 100k/mo)",
+		note: "Keyless /v1/search/public & /v1/fetch/public (1,000 req/h/IP, ready without a key); optional API key switches to authenticated endpoints with account-dependent monthly credits and falls back to keyless on HTTP 402",
 	},
 	{
 		id: "parallel",

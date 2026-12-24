@@ -7,7 +7,7 @@ import http from "node:http";
 import { PassThrough } from "node:stream";
 import { spawn, spawnSync } from "node:child_process";
 
-import { fetchPage, search as searchWeb, wire } from "../packages/core/src/index.mjs";
+import { CORE_VERSION, fetchPage, search as searchWeb, wire } from "../packages/core/src/index.mjs";
 import { runWebSearch, runFetchContent } from "../packages/core/src/agent-tools.mjs";
 import { createStore as createCacheStore } from "../packages/core/src/cache.mjs";
 import { mergeMultiHits } from "../packages/core/src/merge.mjs";
@@ -1064,10 +1064,10 @@ test("CLI rejects known option as value in lenient mode, fetchTextGuarded stops 
 		},
 	);
 
-	// Verify CLI --version reports 0.5.7 and CLI --max-chars 0 clamps to 500 end-to-end.
+	// Verify CLI --version matches CORE_VERSION and CLI --max-chars 0 clamps to 500 end-to-end.
 	const ver = spawnSync(process.execPath, [CLI_BIN, "--version"], { encoding: "utf8" });
 	assert.equal(ver.status, 0);
-	assert.equal(ver.stdout.trim(), "0.5.7");
+	assert.equal(ver.stdout.trim(), CORE_VERSION);
 
 	const srv = http.createServer((_req, res) => {
 		res.writeHead(200, { "content-type": "text/html" });
